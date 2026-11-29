@@ -1,0 +1,53 @@
+COPY (
+    SELECT
+        Id,
+        ConnectionID,
+        PaxName,
+        AgencyRefNumber,
+        ETicketNo,
+        FlightNumber,
+        DepartureDate,
+        FileName,
+        BookingRef,
+        AirlineCode,
+        FromAirport,
+        ToAirport,
+        LastLegAirport,
+
+        CASE WHEN EUEligible THEN 1 ELSE 0 END AS EUEligible,
+
+        EUEligibleDuration,
+        ExtraNote,
+
+        CASE WHEN FlightFound THEN 1 ELSE 0 END AS FlightFound,
+
+        LegNo,
+
+        CASE WHEN IsTimeLimitL1 THEN 1 ELSE 0 END AS IsTimeLimitL1,
+
+        CASE WHEN IsTimeLimitL2 THEN 1 ELSE 0 END AS IsTimeLimitL2,
+
+        EUFlights_Id,
+        Link_Id,
+        DelayInSecond,
+        Status,
+
+        CASE WHEN IsSingleFlight THEN 1 ELSE 0 END AS IsSingleFlight,
+
+        CASE WHEN IsMultiSegment THEN 1 ELSE 0 END AS IsMultiSegment,
+
+        OperatingFlightNo,
+        ScheduledDeparture,
+        ScheduledArrival,
+        ActualDeparture,
+        ActualArrival,
+        SourceData
+
+    FROM TA_STANDARD_AKBAR
+)
+TO 'C:/Users/cagri/Desktop/Group1_REAnalyse/Akbar/TA_STANDARD_AKBAR.csv'
+WITH (
+    HEADER TRUE,
+    DELIMITER ',',
+    NULL ''
+);
