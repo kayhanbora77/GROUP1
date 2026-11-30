@@ -32,7 +32,7 @@ SPECIAL_NON_EU_TIME_LIMITS = {
 SPECIAL_L1_MAP = {code: lim[0] for code, lim in SPECIAL_NON_EU_TIME_LIMITS.items()}
 SPECIAL_L2_MAP = {code: lim[1] for code, lim in SPECIAL_NON_EU_TIME_LIMITS.items()}
 
-REFERENCE_DATE = pd.Timestamp("2026-12-15")
+REFERENCE_DATE = pd.Timestamp("2027-01-01")
 
 
 def log(msg: str) -> None:
