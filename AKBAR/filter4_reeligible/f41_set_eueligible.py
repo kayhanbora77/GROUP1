@@ -87,6 +87,7 @@ def _fetch_candidate_rows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
                OR UPPER(TRIM(Status)) = 'CANCEL'
                OR UPPER(TRIM(Status)) = 'DIVERSION'
                OR UPPER(TRIM(Status)) = 'DELAY'
+               OR UPPER(TRIM(Status)) = 'CANCEL IN ADVANCE'
         )
         ORDER BY ConnectionID, LegNo
     """).fetchdf()

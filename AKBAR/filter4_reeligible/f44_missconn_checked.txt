@@ -1,0 +1,6 @@
+UPDATE TA_STANDARD_AKBAR_VF_MISSCONN
+SET EUEligible = False
+WHERE Id IN
+(
+277116459, 277068156(CheckedMissConnectionID)    
+)

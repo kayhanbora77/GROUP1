@@ -145,7 +145,7 @@ def calc_eu_eligibility(db_path: str = DB_PATH, table_name: str = TABLE,
             logger.warning(f"{no_key:,} row(s) have no ConnectionID -> EUEligible stays NULL")
 
         con.execute(_eligibility_sql(tbl))
-
+        
         con.execute("BEGIN TRANSACTION")
         try:
             con.execute(f"""
@@ -157,6 +157,19 @@ def calc_eu_eligibility(db_path: str = DB_PATH, table_name: str = TABLE,
             after = con.execute(f"SELECT COUNT(*) FROM {tmp}").fetchone()[0]
             if after != before:
                 raise RuntimeError(f"Row-count mismatch: before={before:,}, after={after:,}")
+
+            # IsSingleFlight: journeys with exactly one leg
+            con.execute(f"""
+                UPDATE {tmp}
+                SET IsSingleFlight = c.leg_count = 1
+                FROM (
+                    SELECT ConnectionID, COUNT(*) AS leg_count
+                    FROM {tmp}
+                    WHERE ConnectionID IS NOT NULL
+                    GROUP BY ConnectionID
+                ) c
+                WHERE {tmp}.ConnectionID = c.ConnectionID
+            """)
             con.execute(f"DROP TABLE {tbl}")
             con.execute(f"ALTER TABLE {tmp} RENAME TO {quote_identifier(table_name)}")
             con.execute("COMMIT")
