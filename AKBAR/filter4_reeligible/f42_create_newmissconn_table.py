@@ -13,7 +13,8 @@ DB_PATH = r"C:\DuckDB\my_db.duckdb"
 
 # Rule thresholds
 MIN_DELAY_SECONDS = 120        # Rule 2: DelayInSecond < 120 -> not eligible
-MIN_CONNECTION_SECONDS = 2700  # Rule 3: layover < 45 min -> not eligible
+MIN_CONNECTION_SECONDS = 2400  # Rule 3: layover < 45 min -> not eligible
+THERSOLD=11000
 
 # EUEligible is a connection-level flag in the upstream pipeline
 # (see _enforce_connection_level_consistency in the RIYAUSA script).
@@ -64,10 +65,39 @@ def _rule3_short_layover(df: pd.DataFrame, is_miss: pd.Series) -> pd.Series:
     return is_miss & (layover_sec < MIN_CONNECTION_SECONDS)  # NaT -> False
 
 
+def _rule4_large_delay_after_connection(
+    df: pd.DataFrame,
+    is_miss: pd.Series
+) -> pd.Series:
+    """
+    Rule 4:
+    IsMissConnection = TRUE
+    AND DelayInSecond IS NOT NULL AND DelayMissConnection IS NOT NULL
+    AND abs(DelayInSecond) - abs(DelayMissConnection) > THERSOLD
+    """
+
+    delay = pd.to_numeric(df["DelayInSecond"], errors="coerce")
+    miss_delay = pd.to_numeric(df["DelayMissConnection"], errors="coerce")
+
+    both_present = delay.notna() & miss_delay.notna()
+
+    adjusted_delay = delay.abs() - miss_delay.abs()
+
+    return (
+        is_miss
+        & both_present
+        & (adjusted_delay > THERSOLD)
+    )
+
+
 def _apply_rules(df: pd.DataFrame) -> pd.DataFrame:
     is_miss = df["IsMissConnection"].fillna(False).astype(bool)
 
-    trigger = _rule2_low_delay(df, is_miss) | _rule3_short_layover(df, is_miss)
+    trigger = (
+    _rule2_low_delay(df, is_miss)
+    | _rule3_short_layover(df, is_miss)
+    | _rule4_large_delay_after_connection(df, is_miss)
+)
 
     if APPLY_AT_CONNECTION_LEVEL:
         trigger = trigger.groupby(df["ConnectionID"], sort=False).transform("any")

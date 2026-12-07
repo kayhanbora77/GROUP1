@@ -110,6 +110,13 @@ def get_eueligible_data(con: duckdb.DuckDBPyConnection) -> Optional[pd.DataFrame
     return df
 
 
+def tr_airlines():
+    return "SELECT IataCode FROM AIRLINES WHERE Country='Turkey'"
+
+
+def eu_airports():
+    return "SELECT CodeIataAirport FROM AIRPORTS WHERE CodeIso2Country NOT IN ('TR','MA')"
+
 # ────────────────────────────────────────────────
 # BUSINESS LOGIC
 # ────────────────────────────────────────────────
