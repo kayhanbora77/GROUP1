@@ -32,6 +32,9 @@ SPECIAL_NON_EU_TIME_LIMITS = {
 SPECIAL_L1_MAP = {code: lim[0] for code, lim in SPECIAL_NON_EU_TIME_LIMITS.items()}
 SPECIAL_L2_MAP = {code: lim[1] for code, lim in SPECIAL_NON_EU_TIME_LIMITS.items()}
 
+# Limit used for multi-leg connections that start outside EUAirports on a TR airline
+TR_ORIGIN_LIMIT = SPECIAL_NON_EU_TIME_LIMITS["TK"]   # (2, 2)
+
 REFERENCE_DATE = pd.Timestamp("2027-01-01")
 
 
@@ -47,6 +50,32 @@ def get_connection() -> duckdb.DuckDBPyConnection:
     con.execute("SET preserve_insertion_order = false")
     con.execute(f"SET temp_directory = '{TEMP_DIR}'")
     return con
+
+
+# ────────────────────────────────────────────────
+# REFERENCE SETS
+# ────────────────────────────────────────────────
+def _code_set(con: duckdb.DuckDBPyConnection, query: str) -> set:
+    rows = con.execute(query).fetchall()
+    return {str(r[0]).strip().upper() for r in rows if r[0] is not None}
+
+
+def tr_airlines(con: duckdb.DuckDBPyConnection) -> set:
+    """IATA codes of Turkish airlines."""
+    codes = _code_set(con, "SELECT IataCode FROM AIRLINES WHERE Country = 'Turkey'")
+    log(f"Loaded {len(codes):,} TR airlines")
+    return codes
+
+
+def eu_airports(con: duckdb.DuckDBPyConnection) -> set:
+    """IATA codes of EUAirports (same filter as before: country not TR / MA)."""
+    codes = _code_set(
+        con,
+        "SELECT CodeIataAirport FROM AIRPORTS "
+        "WHERE CodeIso2Country IS NOT NULL AND CodeIso2Country NOT IN ('TR','MA')",
+    )
+    log(f"Loaded {len(codes):,} EU airports")
+    return codes
 
 
 # ────────────────────────────────────────────────
@@ -69,6 +98,8 @@ def get_eueligible_data(con: duckdb.DuckDBPyConnection) -> Optional[pd.DataFrame
             t."LegNo"                               AS "LegNo",
             t.AirlineCode,
             t.DepartureDate,
+            t.FromAirport,
+            t.IsSingleFlight,
             depAirport.NameCountry                  AS depCountry,
             arrAirport.NameCountry                  AS arrCountry,
             COALESCE(depLimits.LimitL1, 0)::DOUBLE  AS depL1,
@@ -110,13 +141,6 @@ def get_eueligible_data(con: duckdb.DuckDBPyConnection) -> Optional[pd.DataFrame
     return df
 
 
-def tr_airlines():
-    return "SELECT IataCode FROM AIRLINES WHERE Country='Turkey'"
-
-
-def eu_airports():
-    return "SELECT CodeIataAirport FROM AIRPORTS WHERE CodeIso2Country NOT IN ('TR','MA')"
-
 # ────────────────────────────────────────────────
 # BUSINESS LOGIC
 # ────────────────────────────────────────────────
@@ -132,7 +156,9 @@ def _add_years(dates: pd.Series, years: pd.Series) -> pd.Series:
     return out
 
 
-def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
+def calculate_timelimits_vectorized(
+    df: pd.DataFrame, tr_codes: set, eu_codes: set
+) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame(columns=["ConnectionID", "IsTimeLimitL1", "IsTimeLimitL2"])
 
@@ -140,12 +166,13 @@ def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
     limit_cols = ["depL1", "arrL1", "depL2", "arrL2"]
     df[limit_cols] = df[limit_cols].fillna(0.0)
 
+    # Normalise codes so they compare cleanly with the reference sets
+    df["AirlineCode"] = df["AirlineCode"].astype("string").str.strip().str.upper()
+    df["FromAirport"] = df["FromAirport"].astype("string").str.strip().str.upper()
+
     # Order by LegNo -> first row is truly leg 1, last row is the final leg.
-    # drop_duplicates keeps NULLs as NULLs: a NULL first-leg country is NOT
-    # back-filled from a later leg.
     legs = df.sort_values(["ConnectionID", "LegNo"], kind="stable", na_position="last")
     first = legs.drop_duplicates("ConnectionID", keep="first").set_index("ConnectionID")
-    last  = legs.drop_duplicates("ConnectionID", keep="last").set_index("ConnectionID")
 
     # Journey date and carrier come from leg 1
     agg = first[["AirlineCode", "DepartureDate"]].copy()
@@ -159,14 +186,12 @@ def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
         .reindex(agg.index)
     )
 
-    # German courts rule: deadline = Dec 31 of (flight year + 3)
     ger_deadline = pd.to_datetime({
         "year":  agg["DepartureDate"].dt.year + 3,
         "month": 12,
         "day":   31,
     })
 
-    # Special carriers apply only when no airport on any leg has any limit
     has_limit = (
         legs[limit_cols].gt(0).any(axis=1)
         .groupby(legs["ConnectionID"]).any()
@@ -174,9 +199,31 @@ def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
     )
     no_limit = ~any_de & ~has_limit
 
-    for level, special in (("L1", SPECIAL_L1_MAP), ("L2", SPECIAL_L2_MAP)):
-        # Max limit over all NON-German airports of all legs
-        # (German airports use the year-end rule instead)
+    # ── Multi-leg test: LegNo > 1  OR  more than one row per ConnectionID
+    #    OR  IsSingleFlight IS FALSE (NULL does not count)
+    by_conn = legs["ConnectionID"]
+    has_leg_gt1 = legs["LegNo"].gt(1).groupby(by_conn).any()
+    has_many_rows = legs.groupby("ConnectionID").size().gt(1)
+    not_single = (
+        legs["IsSingleFlight"].astype("boolean").eq(False).fillna(False).astype(bool)
+        .groupby(by_conn).any()
+    )
+    is_multi = (has_leg_gt1 | has_many_rows | not_single).reindex(agg.index).fillna(False)
+
+    # ── TR rule: leg 1 departs outside EUAirports on a TR airline
+    first_from = first["FromAirport"]
+    tr_rule = (
+        is_multi
+        & first_from.notna()
+        & ~first_from.isin(eu_codes)
+        & first["AirlineCode"].isin(tr_codes)
+    )
+    log(f"TR-origin multi-leg rule applies to {int(tr_rule.sum()):,} connection(s)")
+
+    for level, special, tr_years in (
+        ("L1", SPECIAL_L1_MAP, TR_ORIGIN_LIMIT[0]),
+        ("L2", SPECIAL_L2_MAP, TR_ORIGIN_LIMIT[1]),
+    ):
         max_limit = (
             pd.concat(
                 [legs[f"dep{level}"].mask(legs_dep_de, 0.0),
@@ -184,12 +231,11 @@ def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
                 axis=1,
             )
             .max(axis=1)
-            .groupby(legs["ConnectionID"]).max()
+            .groupby(by_conn).max()
             .reindex(agg.index)
         )
         deadline = _add_years(agg["DepartureDate"], max_limit)
 
-        # Germany on any leg: the later of the two deadlines wins
         german = ger_deadline.where(any_de)
         deadline = pd.concat([deadline, german], axis=1).max(axis=1)
 
@@ -198,7 +244,13 @@ def calculate_timelimits_vectorized(df: pd.DataFrame) -> pd.DataFrame:
         )
         deadline = deadline.mask(no_limit, special_deadline)
 
-        # No deadline at all (NaT) compares as False
+        # TR-origin rule overrides everything: TK limit (2 years)
+        tr_deadline = _add_years(
+            agg["DepartureDate"],
+            pd.Series(float(tr_years), index=agg.index),
+        )
+        deadline = deadline.mask(tr_rule, tr_deadline)
+
         agg[f"IsTimeLimit{level}"] = REFERENCE_DATE <= deadline
 
     return agg.reset_index()[["ConnectionID", "IsTimeLimitL1", "IsTimeLimitL2"]]
@@ -216,7 +268,6 @@ def set_time_limits(con: duckdb.DuckDBPyConnection, df_updates: pd.DataFrame) ->
     con.register("temp_updates", df_updates)
     try:
         con.execute("BEGIN")
-        # Clear earlier results so skipped rows don't keep stale values
         con.execute(f"""
             UPDATE {SOURCE_TABLE}
                SET IsTimeLimitL1 = NULL, IsTimeLimitL2 = NULL
@@ -251,7 +302,9 @@ def main():
     try:
         df = get_eueligible_data(con)
         if df is not None:
-            df_updates = calculate_timelimits_vectorized(df)
+            tr_codes = tr_airlines(con)
+            eu_codes = eu_airports(con)
+            df_updates = calculate_timelimits_vectorized(df, tr_codes, eu_codes)
             set_time_limits(con, df_updates)
             log("──────────── DONE ────────────")
             log(f"Updated {len(df_updates):,} connection groups")
