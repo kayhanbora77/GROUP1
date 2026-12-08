@@ -14,7 +14,8 @@ DB_PATH = r"C:\DuckDB\my_db.duckdb"
 # Rule thresholds
 MIN_DELAY_SECONDS = 120        # Rule 2: DelayInSecond < 120 -> not eligible
 MIN_CONNECTION_SECONDS = 2400  # Rule 3: layover < 40 min -> not eligible
-THRESHOLD_MISSCONN = 11000
+# Rule 4: IsMissConnection AND abs(DelayInSecond) - abs(DelayMissConnection) > THRESHOLD_MISSCONN -> not eligible
+THRESHOLD_MISSCONN = 11000   
 
 
 # EUEligible is a connection-level flag in the upstream pipeline
