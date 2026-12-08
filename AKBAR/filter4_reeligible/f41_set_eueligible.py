@@ -23,7 +23,7 @@ SPECIAL_TR_CARRIERS: FrozenSet[str] = frozenset({"LH", "XQ", "QR"})
 
 # Leg-level statuses that (together with IsMissConnection) make up the
 # "DisruptedLeg" predicate.
-CANCEL_DIVERT_STATUSES: FrozenSet[str] = frozenset({"CANCEL", "DIVERSION"})
+CANCEL_DIVERT_STATUSES: FrozenSet[str] = frozenset({"CANCEL", "DIVERSION", "CANCEL IN ADVANCE"})
 DELAY_STATUS = "DELAY"
 
 

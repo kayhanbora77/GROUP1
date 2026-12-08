@@ -13,8 +13,9 @@ DB_PATH = r"C:\DuckDB\my_db.duckdb"
 
 # Rule thresholds
 MIN_DELAY_SECONDS = 120        # Rule 2: DelayInSecond < 120 -> not eligible
-MIN_CONNECTION_SECONDS = 2400  # Rule 3: layover < 45 min -> not eligible
-THERSOLD=11000
+MIN_CONNECTION_SECONDS = 2400  # Rule 3: layover < 40 min -> not eligible
+THRESHOLD_MISSCONN = 11000
+
 
 # EUEligible is a connection-level flag in the upstream pipeline
 # (see _enforce_connection_level_consistency in the RIYAUSA script).
@@ -45,7 +46,7 @@ def _rule2_low_delay(df: pd.DataFrame, is_miss: pd.Series) -> pd.Series:
 def _rule3_short_layover(df: pd.DataFrame, is_miss: pd.Series) -> pd.Series:
     """Rule 3: IsMissConnection = True at LegNo=X and, for LegNo=X+1 in the
     same connection,
-        ScheduledDeparture(X+1) - ScheduledArrival(X) < 2700 seconds.
+        ScheduledDeparture(X+1) - ScheduledArrival(X) < 2400 seconds.
     """
     sched_arr = pd.to_datetime(df["ScheduledArrival"], errors="coerce")
     sched_dep = pd.to_datetime(df["ScheduledDeparture"], errors="coerce")
@@ -73,7 +74,7 @@ def _rule4_large_delay_after_connection(
     Rule 4:
     IsMissConnection = TRUE
     AND DelayInSecond IS NOT NULL AND DelayMissConnection IS NOT NULL
-    AND abs(DelayInSecond) - abs(DelayMissConnection) > THERSOLD
+    AND abs(DelayInSecond) - abs(DelayMissConnection) > THRESHOLD_MISSCONN
     """
 
     delay = pd.to_numeric(df["DelayInSecond"], errors="coerce")
@@ -86,7 +87,7 @@ def _rule4_large_delay_after_connection(
     return (
         is_miss
         & both_present
-        & (adjusted_delay > THERSOLD)
+        & (adjusted_delay > THRESHOLD_MISSCONN)
     )
 
 

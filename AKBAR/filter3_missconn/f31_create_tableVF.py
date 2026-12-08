@@ -5,7 +5,7 @@ import duckdb
 # =====================================================
 # CONFIG
 # =====================================================
-CSV_FILE = r"C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\TA4_STANDARD_AKBAR04_VF\TA4_STANDARD_AKBAR04_VF.csv"
+CSV_FILE = r"C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\VF\TA4_STANDARD_AKBAR04_VF\TA4_STANDARD_AKBAR04_VF.csv"
 DB_PATH = r"C:\DuckDB\my_db.duckdb"
 TABLE_NAME = "TA_STANDARD_AKBAR_VF"
 
