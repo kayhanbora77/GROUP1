@@ -12,28 +12,23 @@ con = duckdb.connect(DB_PATH)
 
 print(f"Creating table {NEW_TABLE_NAME}...")
 
-con.execute(f"DROP TABLE IF EXISTS {NEW_TABLE_NAME}")
-
 con.execute(f"""
-    CREATE TABLE {NEW_TABLE_NAME} AS
+    CREATE OR REPLACE TABLE {NEW_TABLE_NAME} AS
     WITH Src AS (
-        SELECT *
-        FROM {SOURCE_TABLE} AS vf_result
-        WHERE vf_result.EUEligible IS TRUE 
-          AND vf_result.Status IN ('cancel', 'diversion', 'Delay', 'cancel in advance') 
+        SELECT DISTINCT v.ConnectionID
+        FROM {SOURCE_TABLE} AS v
+        WHERE v.EUEligible IS TRUE
+          AND LOWER(TRIM(v.Status)) IN ('cancel', 'diversion', 'delay', 'cancel in advance')
           AND NOT EXISTS (
                 SELECT 1
-                FROM {EXCLUDE_TABLE} AS mc_checked
-                WHERE mc_checked.Id = vf_result.Id
+                FROM {EXCLUDE_TABLE} AS mc
+                WHERE mc.ConnectionID = v.ConnectionID
           )
     )
-    SELECT *
-    FROM {SOURCE_TABLE}
-    WHERE ConnectionID IN (
-        SELECT DISTINCT ConnectionID
-        FROM Src
-    )
-    ORDER BY ConnectionID, LegNo;
+    SELECT s.*
+    FROM {SOURCE_TABLE} AS s
+    SEMI JOIN Src ON s.ConnectionID = Src.ConnectionID
+    ORDER BY s.ConnectionID, TRY_CAST(s.LegNo AS INTEGER)
 """)
 
 print("=" * 60)
