@@ -19,4 +19,4 @@ COPY (
         
     FROM TA_STANDARD_AKBAR_VF_CANDIVERDELAY
     ORDER BY ConnectionID, LegNo
-) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\Cases\Checked\TA_STANDARD_AKBAR_VF_CANDIVERDELAY_CHECKED.csv' (HEADER, DELIMITER ',');
+) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\Cases\Candidates\TA_STANDARD_AKBAR_VF_CANDIVERDELAY_CHECKED.csv' (HEADER, DELIMITER ',');
