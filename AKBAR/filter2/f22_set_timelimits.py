@@ -13,7 +13,7 @@ DB_PATH = r"C:\DuckDB\my_db.duckdb"
 THREADS = 8
 MEMORY_LIMIT = "12GB"
 TEMP_DIR = Path(tempfile.gettempdir()) / "duckdb_temp"
-SOURCE_TABLE = "TA_STANDARD_AKBAR"
+SOURCE_TABLE = "TA_STANDARD_AKBAR_V2"
 
 # ────────────────────────────────────────────────
 # CONSTANTS

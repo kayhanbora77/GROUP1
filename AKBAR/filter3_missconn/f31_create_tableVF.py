@@ -5,9 +5,10 @@ import duckdb
 # =====================================================
 # CONFIG
 # =====================================================
-CSV_FILE = r"C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\VF\TA4_STANDARD_AKBAR04_VF\TA4_STANDARD_AKBAR04_VF.csv"
+CSV_FILE = r"C:\Users\cagri\Desktop\Group1_REAnalyse\AkbarV2\VF\TA4_STANDARD_AKBAR04_V2VF\TA4_STANDARD_AKBAR04_V2VF.csv"
 DB_PATH = r"C:\DuckDB\my_db.duckdb"
-TABLE_NAME = "TA_STANDARD_AKBAR_VF"
+TABLE_NAME = "TA_STANDARD_AKBAR_V2VF"
+RAW_TABLE = TABLE_NAME + "_raw"   # staging table used for de-duplication
 
 # =====================================================
 # CSV HEADER
@@ -43,8 +44,9 @@ else:
 
 con = duckdb.connect(DB_PATH)
 con.execute(f"DROP TABLE IF EXISTS {TABLE_NAME}")
+con.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
 
-print("Loading CSV into DuckDB...")
+print("Loading CSV into DuckDB (raw staging table)...")
 
 def ts_expr(col):
     """Parse M/D/YYYY H:mm, M/D/YYYY H:mm:ss, M/D/YYYY, or ISO into TIMESTAMP."""
@@ -72,9 +74,11 @@ op_flight_clean_expr = """
     END
 """
 
-# Explicitly cast columns while preserving exact header position
+# =====================================================
+# STEP 1: Load CSV into a RAW staging table (no de-dup yet)
+# =====================================================
 con.execute(f"""
-    CREATE TABLE {TABLE_NAME} AS
+    CREATE TABLE {RAW_TABLE} AS
     SELECT 
         CAST(Id AS VARCHAR)                                     AS Id,
         CAST(ConnectionID AS VARCHAR)                           AS ConnectionID,
@@ -128,20 +132,116 @@ con.execute(f"""
     )
 """)
 
+raw_count = con.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()[0]
+print(f"Raw rows loaded : {raw_count:,}")
+
+# =====================================================
+# STEP 2: Report duplicates (same logic as your SQL query)
+# =====================================================
+dup_groups = con.execute(f"""
+    SELECT ConnectionID, LegNo, COUNT(*) AS DuplicateCount
+    FROM {RAW_TABLE}
+    WHERE ConnectionID IS NOT NULL
+    GROUP BY ConnectionID, LegNo
+    HAVING COUNT(*) > 1
+    ORDER BY DuplicateCount DESC
+    LIMIT 100
+""").fetchall()
+
+total_dup_rows = con.execute(f"""
+    SELECT COALESCE(SUM(cnt - 1), 0)
+    FROM (
+        SELECT ConnectionID, LegNo, COUNT(*) AS cnt
+        FROM {RAW_TABLE}
+        WHERE ConnectionID IS NOT NULL
+        GROUP BY ConnectionID, LegNo
+        HAVING COUNT(*) > 1
+    )
+""").fetchone()[0]
+
+print(f"Duplicate groups (ConnectionID, LegNo) : {len(dup_groups):,}")
+print(f"Duplicate rows to remove               : {total_dup_rows:,}")
+if dup_groups:
+    print("\nTop duplicate groups (ConnectionID | LegNo | Count):")
+    for cid, leg, cnt in dup_groups[:20]:
+        print(f"  {cid} | {leg} | {cnt}")
+
+# =====================================================
+# STEP 3: De-duplicate -> final table
+#
+# Definition of "duplicate" matches your SQL exactly:
+#   rows that share the same (ConnectionID, LegNo)
+#   where ConnectionID IS NOT NULL.
+#
+# - For rows with ConnectionID IS NOT NULL we keep exactly ONE
+#   row per (ConnectionID, LegNo) group. Rows whose LegNo is NULL
+#   are treated as one group per ConnectionID (standard SQL grouping).
+# - Rows with ConnectionID IS NULL are NOT de-duplicated (your SQL
+#   filters them out with WHERE ConnectionID IS NOT NULL), so we
+#   keep all of them unchanged.
+#
+# The surviving row in each group is the one with the smallest Id
+# (deterministic tie-breaker). Replace ORDER BY Id with any other
+# column if you prefer a different survivor.
+# =====================================================
+print("\nDe-duplicating into final table...")
+
+con.execute(f"""
+    CREATE TABLE {TABLE_NAME} AS
+    SELECT * EXCLUDE (_rn) FROM (
+        SELECT
+            *,
+            ROW_NUMBER() OVER (
+                PARTITION BY ConnectionID, LegNo
+                ORDER BY Id
+            ) AS _rn
+        FROM {RAW_TABLE}
+        WHERE ConnectionID IS NOT NULL
+    )
+    WHERE _rn = 1
+    UNION ALL
+    SELECT * FROM {RAW_TABLE}
+    WHERE ConnectionID IS NULL
+""")
+
+# Drop the staging table now that the final table is built
+con.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
+
+# =====================================================
+# STEP 4: Reset EUEligible to NULL (as in your original script)
+# =====================================================
 print("Resetting EUEligible to NULL...")
 con.execute(f"UPDATE {TABLE_NAME} SET EUEligible = NULL")
 print("EUEligible reset successfully.")
 
+# =====================================================
+# STEP 5: Summary
+# =====================================================
 row_count = con.execute(f"SELECT COUNT(*) FROM {TABLE_NAME}").fetchone()[0]
 eu_null_count = con.execute(f"""
     SELECT COUNT(*) FROM {TABLE_NAME} WHERE EUEligible IS NULL
 """).fetchone()[0]
 
+# Sanity check: no duplicates should remain
+remaining_dups = con.execute(f"""
+    SELECT COALESCE(SUM(cnt - 1), 0)
+    FROM (
+        SELECT ConnectionID, LegNo, COUNT(*) AS cnt
+        FROM {TABLE_NAME}
+        WHERE ConnectionID IS NOT NULL
+        GROUP BY ConnectionID, LegNo
+        HAVING COUNT(*) > 1
+    )
+""").fetchone()[0]
+
 print()
 print("=" * 60)
-print(f"Table created  : {TABLE_NAME}")
-print(f"Rows loaded    : {row_count:,}")
-print(f"EUEligible NULL: {eu_null_count:,}")
+print(f"Table created       : {TABLE_NAME}")
+print(f"Raw rows loaded     : {raw_count:,}")
+print(f"Rows after de-dup   : {row_count:,}")
+print(f"Duplicates removed  : {raw_count - row_count:,}")
+print(f"Remaining duplicates: {remaining_dups:,}  (should be 0)")
+print(f"EUEligible NULL     : {eu_null_count:,}")
 print("=" * 60)
 
 # =====================================================

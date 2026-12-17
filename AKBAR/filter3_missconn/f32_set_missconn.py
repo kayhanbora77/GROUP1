@@ -4,7 +4,7 @@ from datetime import timedelta
 import logging
 
 DB_PATH = r"C:\DuckDB\my_db.duckdb"
-SOURCE_TABLE = "TA_STANDARD_AKBAR_VF"
+SOURCE_TABLE = "TA_STANDARD_AKBAR_V2VF"
 MIN_LAYOVER_MINUTES = 45
 
 logging.basicConfig(

@@ -43,9 +43,9 @@ COPY (
         ActualArrival,
         SourceData
 
-    FROM TA_STANDARD_AKBAR
+    FROM TA_STANDARD_AKBAR_V2
 )
-TO 'C:/Users/cagri/Desktop/Group1_REAnalyse/Akbar/TA_STANDARD_AKBAR.csv'
+TO 'C:/Users/cagri/Desktop/Group1_REAnalyse/Akbar/TA_STANDARD_AKBAR_V2.csv'
 WITH (
     HEADER TRUE,
     DELIMITER ',',
