@@ -1,3 +1,22 @@
+"""
+Missed-connection detection for multi-leg flight itineraries.
+
+Reads multi-leg rows (IsSingleFlight = FALSE) from TA_STANDARD_AKBAR_V2VF
+in a DuckDB database, computes the layover between each leg's ActualArrival
+and the next leg's ScheduledDeparture, and writes back:
+
+    DelayMissConnection  BIGINT   layover in seconds (NA if not computable)
+    IsMissConnection     BOOLEAN  TRUE if layover <= 45 minutes
+
+Flow: load_connection_data() -> process_vectorized() -> update_missconnection()
+
+Notes:
+- The last leg of a connection has no next departure and is never flagged.
+- Rows with missing timestamps are skipped, so existing values are preserved.
+- Re-runs are safe: columns are added IF NOT EXISTS and updates are batched
+  through a registered temp table.
+"""
+
 import duckdb
 import pandas as pd
 from datetime import timedelta
