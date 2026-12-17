@@ -18,12 +18,12 @@ COPY (
 
         CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection
 
-    FROM TA_STANDARD_AKBAR_VF_MISSCONN
+    FROM TA_STANDARD_AKBAR_V2VF_MISSCONN
     WHERE ConnectionID IN (
         SELECT ConnectionID
-        FROM TA_STANDARD_AKBAR_VF_MISSCONN
+        FROM TA_STANDARD_AKBAR_V2VF_MISSCONN
         WHERE IsMissConnection IS TRUE
     )
     ORDER BY ConnectionID, LegNo
-) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\Akbar\Cases\Candidates\TA_STANDARD_AKBAR_VF_MISSCONN.csv'
+) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\AkbarV2\Cases\Candidates\TA_STANDARD_AKBAR_V2VF_MISSCONN.csv'
 (HEADER, DELIMITER ',');

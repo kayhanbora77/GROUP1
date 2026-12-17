@@ -18,8 +18,8 @@ are preserved (with time-limit fields aligned to EUEligible, see
 
 SOURCE / TARGET
 ---------------
-SOURCE_TABLE = TA_STANDARD_AKBAR_VF_EU
-TARGET_TABLE = TA_STANDARD_AKBAR_VF_MISSCONN
+SOURCE_TABLE = TA_STANDARD_AKBAR_V2VF_EU
+TARGET_TABLE = TA_STANDARD_AKBAR_V2VF_MISSCONN
 DB_PATH      = C:\\DuckDB\\my_db.duckdb
 
 The target table is dropped and recreated on every run from the
@@ -178,8 +178,8 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 # Tables
-SOURCE_TABLE = "TA_STANDARD_AKBAR_VF_EU"
-TARGET_TABLE = "TA_STANDARD_AKBAR_VF_MISSCONN"
+SOURCE_TABLE = "TA_STANDARD_AKBAR_V2VF_EU"
+TARGET_TABLE = "TA_STANDARD_AKBAR_V2VF_MISSCONN"
 
 DB_PATH = r"C:\DuckDB\my_db.duckdb"
 
