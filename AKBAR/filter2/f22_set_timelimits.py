@@ -1,3 +1,116 @@
+"""
+=======================================================================
+AKBAR - EU261 TIME-LIMIT CALCULATION (VECTORIZED PANDAS + DUCKDB)
+=======================================================================
+
+PURPOSE
+-------
+Compute IsTimeLimitL1 and IsTimeLimitL2 for every EU-eligible
+ConnectionID in SOURCE_TABLE and write the two boolean flags back
+to the same table.
+
+Time-limit semantics:
+    IsTimeLimitL{1,2} = TRUE   if the connection is still within its
+                               jurisdiction-specific limitation period
+                               as of REFERENCE_DATE (2027-01-01)
+    IsTimeLimitL{1,2} = FALSE  otherwise
+
+The script only touches rows where EUEligible IS TRUE. Rows with
+EUEligible = FALSE or NULL are left untouched.
+
+
+DEADLINE COMPUTATION - PRIORITY ORDER
+-------------------------------------
+For each ConnectionID, the deadline is built by applying rules in
+this order. Later rules override earlier ones where they match.
+
+1. COUNTRY-BASED LIMIT (default)
+   For every leg of the connection, look up:
+       depLimits.LimitL{1,2}  for FromAirport's country
+       arrLimits.LimitL{1,2}  for ToAirport's country
+   Take the MAX across ALL legs and BOTH sides (dep/arr).
+   Deadline = Leg-1 DepartureDate + that max (in years).
+
+2. GERMAN AIRPORT RULE (overrides, if it yields a later date)
+   If ANY leg touches a German airport (departure OR arrival):
+       deadline = December 31 of (leg-1 DepartureDate.year + 3)
+   The later of rule 1 and this German deadline is used.
+
+3. SPECIAL CARRIER LIMIT (only when no country limit exists)
+   If the connection has NO country limit (no leg touches a
+   country in TIME_LIMITS) AND no German airport:
+       limit = SPECIAL_NON_EU_TIME_LIMITS[AirlineCode]
+       Deadline = Leg-1 DepartureDate + that limit (years).
+   Carriers and limits:
+       BA, VS -> (6, 6)
+       TK, PC, JU, FH, VF, XQ -> (2, 2)
+
+4. TR-ORIGIN MULTI-LEG OVERRIDE (highest priority)
+   Conditions:
+       is_multi = LegNo > 1  OR  more than one row per ConnectionID
+                  OR  IsSingleFlight = FALSE (NULL does NOT count)
+       Leg 1 FromAirport NOT IN EU airports
+       Leg 1 AirlineCode IN TR airlines
+   If matched:
+       Deadline = Leg-1 DepartureDate + TR_ORIGIN_LIMIT (2 years)
+   This overrides rules 1-3 unconditionally.
+
+Then:
+    IsTimeLimitL{1,2} = REFERENCE_DATE <= deadline
+
+
+ROW SELECTION AND DATA QUALITY
+------------------------------
+- Only rows with EUEligible IS TRUE AND ConnectionID IS NOT NULL
+  are fetched.
+- NULL ConnectionID rows are counted and logged; they are skipped
+  because NULL would collapse into one fake group.
+- If a connection has ANY leg with NULL LegNo or NULL DepartureDate,
+  the ENTIRE connection is dropped (not just the bad leg), because
+  dropping a single leg would silently change which leg is "first"
+  or "last". The number of dropped connections is logged.
+- If nothing survives these filters, the script exits without
+  touching the table.
+
+
+ORDERING AND CONNECTION-LEVEL ATTRIBUTES
+----------------------------------------
+Legs are sorted by (ConnectionID, LegNo). For each ConnectionID:
+    - AirlineCode and DepartureDate come from leg 1 (first by LegNo)
+    - depCountry / arrCountry are computed per leg, then the
+      Germany flag is propagated to the connection if ANY leg
+      touches Germany
+    - depL1/arrL1/depL2/arrL2 limits are taken as MAX across all
+      legs (both sides)
+
+TIME-LIMIT FLAGS
+----------------
+    IsTimeLimitL1 -> jurisdiction-specific L1 deadline
+    IsTimeLimitL2 -> jurisdiction-specific L2 deadline
+    Both are computed from the same deadline logic, but the
+    per-country limits (LimitL1 vs LimitL2) and the special
+    carrier limits (L1 vs L2) can differ. The TR-origin override
+    uses the same 2-year value for both.
+    Both flags are written as booleans: TRUE if
+    REFERENCE_DATE <= deadline, FALSE otherwise.
+
+TRANSACTIONAL UPDATE
+--------------------
+The update runs in a single transaction:
+    1. BEGIN
+    2. UPDATE SOURCE_TABLE SET IsTimeLimitL1 = NULL,
+                               IsTimeLimitL2 = NULL
+       WHERE EUEligible IS TRUE
+    3. UPDATE SOURCE_TABLE SET IsTimeLimitL1 = ...,
+                               IsTimeLimitL2 = ...
+       FROM temp_updates WHERE ConnectionID = ...
+                         AND EUEligible IS TRUE
+    4. COMMIT
+On any error the transaction is ROLLBACK-ed and the exception is
+re-raised, so partial state is never left in the table.
+
+"""
+
 import time
 import tempfile
 from pathlib import Path
