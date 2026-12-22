@@ -168,19 +168,14 @@ TARGET_TABLE = "TA_STANDARD_AKBAR_V2VF_EU"
 SPECIAL_NON_EU_CARRIERS = frozenset({"BA", "TK", "PC", "JU", "FH", "VF", "VS", "XQ"})
 # Priority 3: TR departure + one of these on leg 1.
 SPECIAL_CARRIERS = frozenset({"LH", "XQ", "QR"})
-
 ANY_LEG_STATUSES = {"CANCEL", "CANCEL IN ADVANCE", "DIVERSION", "DELAY"}
-
 RESULT_COLS = ["EUEligible", "EURule"]
-
 
 def _code(s: pd.Series) -> pd.Series:
     return s.fillna("").astype(str).str.strip().str.upper()
 
-
 def _flag(s: pd.Series) -> pd.Series:
     return _code(s.astype(object)).isin({"TRUE", "1", "1.0", "YES"})
-
 
 class ReferenceData:
     __slots__ = (
