@@ -75,8 +75,8 @@ DATE_YEAR_MIN = 2015
 DATE_YEAR_MAX = 2030
 
 AIRLINE_PREFIX = "AIRLINECODE"  # AIRLINECODE1..4; set to None to skip airline validation
-FLIGHT_PREFIX = "FLIGHTNO"
-DATE_PREFIX = "FLIGHTDATE"   # was "FLIGHTEDATE" (typo) -> every row was rejected
+FLIGHT_PREFIX = "FLIGHTNUMBER"
+DATE_PREFIX = "DEPARTUREDATE"   # was "FLIGHTEDATE" (typo) -> every row was rejected
 AIRPORT_PREFIX = "AIRPORT"
 
 REJECT_SAME_AIRPORT = True  # True: reject rows where AIRPORT1 == AIRPORT2
