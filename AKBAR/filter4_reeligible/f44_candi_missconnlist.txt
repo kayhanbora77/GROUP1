@@ -1,4 +1,4 @@
---Create CSV FILE from TA_STANDARD_AKBAR_VF_MISSCONN Table
+--Create CSV FILE from TA_STANDARD_AKBAR_V2VF_MISSCONN Table
 COPY (
     SELECT 
         Id, ConnectionID, PaxName, AgencyRefNumber, CAST(ETicketNo AS VARCHAR) AS ETicketNo,
