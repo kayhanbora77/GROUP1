@@ -17,7 +17,8 @@ IsTimeLimit  = REFERENCE_DATE <= Deadline
 NonEU        = airport NOT IN (CodeIso2Country not null and not 'TR' / 'MA')
 TimeLimit    = 2 (Turkey), 3 (Germany), configured maximum (MAX)
 
-Only EUEligible IS TRUE rows are written, and only when a value changes.
+Each run first sets the four output columns to NULL on ALL rows, then fills
+EUEligible IS TRUE rows. Both steps are in one transaction.
 An eligible row with no result (NULL ConnectionID, or a connection with a
 missing LegNo / DepartureDate) is set to NULL.
 """
@@ -212,7 +213,7 @@ def calculate(legs, airports, airlines, has_single: bool) -> pd.DataFrame:
 # DATABASE UPDATE
 # ────────────────────────────────────────────────
 def write(con, results: pd.DataFrame) -> int:
-    """Update eligible rows whose values differ. Returns rows changed."""
+    """Fill eligible rows. Returns rows filled."""
     assign = ", ".join(f"{c} = n.{c}" for c in OUTPUT_COLUMNS)
     changed = " OR ".join(f"t.{c} IS DISTINCT FROM n.{c}" for c in OUTPUT_COLUMNS)
     # CAST keeps types stable even when the result frame is empty or all-NULL
@@ -261,6 +262,9 @@ def apply_time_limits(con: duckdb.DuckDBPyConnection) -> int:
     try:
         for name, sql_type in OUTPUT_COLUMNS.items():
             con.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {name} {sql_type}")
+        # Clear ALL rows first, so no value from an earlier run survives
+        reset = ", ".join(f"{c} = NULL" for c in OUTPUT_COLUMNS)
+        con.execute(f"UPDATE {TABLE} SET {reset}")
         rows = write(con, results)
 
         # Eligible rows with no result were set to NULL; report them
@@ -287,7 +291,7 @@ def main() -> None:
         con.execute(f"SET threads = {THREADS}")
         con.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
         rows = apply_time_limits(con)
-        log(f"Changed {rows:,} row(s) in {time.time() - start:.2f} seconds")
+        log(f"Filled {rows:,} row(s) in {time.time() - start:.2f} seconds")
     finally:
         con.close()
 
