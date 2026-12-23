@@ -1,4 +1,4 @@
---Create CSV FILE from TA_STANDARD_AKBAR_VF_MISSCONN Table
+--Create CSV FILE from TA_STANDARD_AKBAR_V2VF_CANDIVERDELAY Table
 COPY (
     SELECT 
         Id, ConnectionID, PaxName, AgencyRefNumber, CAST(ETicketNo AS VARCHAR) AS ETicketNo, 
@@ -17,10 +17,10 @@ COPY (
         DelayMissConnection,
         CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection
         
-    FROM TA_STANDARD_AKBAR_VF_MISSCONN
+    FROM TA_STANDARD_AKBAR_V2VF_CANDIVERDELAY
     WHERE ConnectionID IN (
         SELECT ConnectionID
-        FROM TA_STANDARD_AKBAR_VF_MISSCONN
+        FROM TA_STANDARD_AKBAR_V2VF_CANDIVERDELAY
         WHERE EUEligible IS TRUE
           AND IsMissConnection IS TRUE
     )
