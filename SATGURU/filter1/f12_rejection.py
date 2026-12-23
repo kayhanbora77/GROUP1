@@ -30,13 +30,14 @@ Rejection Rules (checked in this order; first failing rule wins)
     -> AC_BAD_FORMAT
 9.  Airport validation (exactly 3 letters)
     -> AP_BAD_FORMAT
+    (also: AP_COUNT = fewer than FlightNo count + 1 airports,
+           AP_SAME applies to every consecutive airport pair)
 10. Duplicate segment detection (across batches, first occurrence kept)
     -> DUPLICATE_SEGMENT
 
 Note: Duplicate detection uses the combination of:
 
-ETICKETNO + AIRLINEPNR + PAXNAME +
-FLIGHTNUMBER1..N + DEPARTUREDATE1..N + AIRPORT1..N+1
+GDSPNR + PAXNAME + FLIGHTNO1..4 + FLIGHTDATE1..4 + AIRPORT1..5
 
 Rows with a missing PAXNAME are excluded from duplicate detection and are
 always kept. Duplicate detection is performed across all processed batches,
@@ -64,7 +65,7 @@ SOURCE_TABLE = "SATGURU_SPLIT1"          # input table (read-only)
 TARGET_TABLE = "SATGURU_SPLIT2"      # output table for clean rows
 REJECTION_TABLE = "SATGURU_REJECTED"  # output table for rejected rows
 
-CLEAR_REJECTION_TABLE = True  # True: drop + recreate the rejection table each run
+CLEAR_REJECTION_TABLE = False  # True: drop + recreate the rejection table each run
 
 MAX_FLIGHTS = 4
 MAX_FLTNO_LEN = 7
@@ -73,13 +74,12 @@ BATCH_SIZE = 200_000
 DATE_YEAR_MIN = 2015
 DATE_YEAR_MAX = 2030
 
-AIRLINE_ALPHA_COL = "AIRLINECODE"  # set to None to skip airline validation
-FLIGHT_PREFIX = "FLIGHTNUMBER"
-DATE_PREFIX = "DEPARTUREDATE"
+AIRLINE_PREFIX = "AIRLINECODE"  # AIRLINECODE1..4; set to None to skip airline validation
+FLIGHT_PREFIX = "FLIGHTNO"
+DATE_PREFIX = "FLIGHTDATE"   # was "FLIGHTEDATE" (typo) -> every row was rejected
 AIRPORT_PREFIX = "AIRPORT"
 
 REJECT_SAME_AIRPORT = True  # True: reject rows where AIRPORT1 == AIRPORT2
-TIMESTAMP_COLS = {"DEPARTUREDATE1", "DEPARTUREDATE2", "DEPARTUREDATE3", "DEPARTUREDATE4"}
 
 # ============================================================================
 # REJECTION REASONS
@@ -105,6 +105,7 @@ class Reason(StrEnum):
     AP_BAD_FORMAT = "Airport BAD_FORMAT"
     AP_NULL = "Airport NULL"
     AP_SAME = "Airport ORIGIN_EQUALS_DESTINATION"
+    AP_COUNT = "Airport COUNT_LESS_THAN_FLIGHTS_PLUS_1"
     FN_CONSECUTIVE_DUPLICATE = "FlightNumber CONSECUTIVE_DUPLICATE"
 
 
@@ -270,10 +271,23 @@ def check_airport_present(row):
     if missing:
         return True, f"{Reason.AP_NULL} ({', '.join(missing)})"
     if REJECT_SAME_AIRPORT:
-        a = str(row["AIRPORT1"]).strip().upper()
-        b = str(row["AIRPORT2"]).strip().upper()
-        if a == b:
-            return True, f"{Reason.AP_SAME} (AIRPORT1={a!r} == AIRPORT2={b!r})"
+        for i in range(1, MAX_FLIGHTS + 1):
+            ka, kb = f"{AIRPORT_PREFIX}{i}", f"{AIRPORT_PREFIX}{i + 1}"
+            if _is_blank(row.get(ka)) or _is_blank(row.get(kb)):
+                continue
+            a = str(row[ka]).strip().upper()
+            b = str(row[kb]).strip().upper()
+            if a == b:
+                return True, f"{Reason.AP_SAME} ({ka}={a!r} == {kb}={b!r})"
+    return False, None
+
+
+def check_airport_count(row):
+    """Every flight needs an origin and a destination: airports >= flights + 1."""
+    n = sum(1 for i in range(1, MAX_FLIGHTS + 1) if not _isna(row.get(_k(FLIGHT_PREFIX, i))))
+    have = sum(1 for i in range(1, MAX_FLIGHTS + 2) if not _is_blank(row.get(f"{AIRPORT_PREFIX}{i}")))
+    if n and have < n + 1:
+        return True, f"{Reason.AP_COUNT} (flights={n}, airports={have})"
     return False, None
 
 
@@ -383,14 +397,19 @@ def check_flightdate_chronology(row):
 
 
 def check_airline_code(row):
-    if AIRLINE_ALPHA_COL is None:
+    if AIRLINE_PREFIX is None:
         return False, None
-    ac = row.get(AIRLINE_ALPHA_COL)
-    if _isna(ac):
-        return False, None
-    ac_str = str(ac).strip()
-    if not _RE_AIRLINECODE_23.fullmatch(ac_str):
-        return True, f"{Reason.AC_BAD_FORMAT} col={AIRLINE_ALPHA_COL!r} val={ac_str!r}"
+    reasons = []
+    for i in range(1, MAX_FLIGHTS + 1):
+        col = _k(AIRLINE_PREFIX, i)
+        ac = row.get(col)
+        if _isna(ac):
+            continue
+        ac_str = str(ac).strip()
+        if not _RE_AIRLINECODE_23.fullmatch(ac_str):
+            reasons.append(f"{Reason.AC_BAD_FORMAT} col={col!r} val={ac_str!r}")
+    if reasons:
+        return True, "; ".join(reasons)
     return False, None
 
 
@@ -412,6 +431,7 @@ _CHECKS = [
     check_flightno_validity,
     check_consecutive_duplicate_flightno,
     check_route_overflow,
+    check_airport_count,
     check_flightdate_format_and_range,
     check_flightdate_chronology,
     check_airline_code,
@@ -441,8 +461,12 @@ def _sanitize_col(col: str) -> str:
     return col.strip().replace('"', '""')
 
 
-def ensure_rejection_table(con, source_cols, rejection_table, clear=False):
-    """Create the rejection table if missing; with clear=True drop and recreate it."""
+def ensure_rejection_table(con, source, rejection_table, clear=False):
+    """
+    Create the rejection table (same column types as the source) if missing.
+    The table is shared with the splitter (ROUTE_OVERFLOW rows), so a rerun only
+    removes rows this script wrote earlier: rows whose Id is present in the source.
+    """
     if clear:
         con.execute(f'DROP TABLE IF EXISTS "{rejection_table}"')
         print(f"  Dropped {rejection_table} (CLEAR_REJECTION_TABLE).")
@@ -452,50 +476,28 @@ def ensure_rejection_table(con, source_cols, rejection_table, clear=False):
         [rejection_table],
     ).fetchone()[0]
 
-    if exists:
-        cols = {
-            r[0]
-            for r in con.execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = ?",
-                [rejection_table],
-            ).fetchall()
-        }
-        if "RejectionReason" not in cols:
-            con.execute(
-                f'ALTER TABLE "{rejection_table}" ADD COLUMN "RejectionReason" VARCHAR'
-            )
-            print(f"  Added RejectionReason column to {rejection_table}.")
-        print(f"  Rejection table '{rejection_table}' already exists (appending).")
+    if not exists:
+        con.execute(f'CREATE TABLE "{rejection_table}" AS SELECT * FROM "{source}" WHERE FALSE')
+        con.execute(f'ALTER TABLE "{rejection_table}" ADD COLUMN "RejectionReason" VARCHAR')
+        print(f"  Created {rejection_table}.")
         return
 
-    col_defs = ", ".join(f'"{_sanitize_col(c)}" VARCHAR' for c in source_cols)
-    con.execute(
-        f'CREATE TABLE "{rejection_table}" ({col_defs}, "RejectionReason" VARCHAR)'
-    )
-    print(f"  Created {rejection_table}.")
+    cols = set(col_names(con, rejection_table))
+    if "RejectionReason" not in cols:
+        con.execute(f'ALTER TABLE "{rejection_table}" ADD COLUMN "RejectionReason" VARCHAR')
+        print(f"  Added RejectionReason column to {rejection_table}.")
+    if "Id" in cols:
+        n = con.execute(
+            f'DELETE FROM "{rejection_table}" WHERE "Id" IN (SELECT "Id" FROM "{source}")'
+        ).fetchone()[0]
+        print(f"  Removed {n:,} rows of an earlier run from {rejection_table}.")
+    print(f"  Rejection table '{rejection_table}' already exists (appending).")
 
 
-def ensure_target_table(con, source_cols, target_table):
-    """Drop and recreate the target table fresh on every run."""
+def ensure_target_table(con, source, target_table):
+    """Drop and recreate the target table with the SAME column types as the source."""
     con.execute(f'DROP TABLE IF EXISTS "{target_table}"')
-
-    column_defs = []
-
-    for col in source_cols:
-        col_name = _sanitize_col(col)
-
-        if col.upper() in TIMESTAMP_COLS:
-            column_defs.append(f'"{col_name}" TIMESTAMP')
-        else:
-            column_defs.append(f'"{col_name}" VARCHAR')
-
-    col_defs = ", ".join(column_defs)
-
-    con.execute(
-        f'CREATE TABLE "{target_table}" ({col_defs})'
-    )
-
+    con.execute(f'CREATE TABLE "{target_table}" AS SELECT * FROM "{source}" WHERE FALSE')
     print(f"  Dropped and recreated {target_table}.")
 
 
@@ -509,43 +511,22 @@ def col_names(con, table: str) -> list[str]:
 
 
 def insert_df(con, table, cols, df):
-    """
-    Insert a Polars frame into a DuckDB table.
-
-    DAIS, FLIGHTDATE and FLIGHTTIME are stored as TIMESTAMP.
-    Everything else remains VARCHAR.
-    """
+    """Insert a Polars frame (all strings) into `table`, casting each column to the table's type."""
     col_list = ", ".join(f'"{c}"' for c in cols)
+    types = dict(con.execute(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?",
+        [table],
+    ).fetchall())
 
-    # Keep all incoming values as strings
-    df = df.select([
-        pl.col(c).cast(pl.String)
-        for c in cols
-    ])
-
-    con.register(
-        "tmp_df",
-        df.to_arrow(compat_level=pl.CompatLevel.oldest())
-    )
+    df = df.select([pl.col(c).cast(pl.String) for c in cols])
+    con.register("tmp_df", df.to_arrow(compat_level=pl.CompatLevel.oldest()))
     try:
-        select_parts = []
-        for c in cols:
-            if c.upper() in TIMESTAMP_COLS:
-                select_parts.append(
-                    f'TRY_CAST("{c}" AS TIMESTAMP) AS "{c}"'
-                )
-            else:
-                select_parts.append(
-                    f'"{c}"'
-                )
-        select_sql = ", ".join(select_parts)
-        con.execute(
-            f"""
-            INSERT INTO "{table}" ({col_list})
-            SELECT {select_sql}
-            FROM tmp_df
-            """
+        select_sql = ", ".join(
+            f'"{c}"' if types.get(c, "VARCHAR") == "VARCHAR"
+            else f'CAST("{c}" AS {types[c]}) AS "{c}"'
+            for c in cols
         )
+        con.execute(f'INSERT INTO "{table}" ({col_list}) SELECT {select_sql} FROM tmp_df')
     finally:
         con.unregister("tmp_df")
 
@@ -553,46 +534,49 @@ def insert_df(con, table, cols, df):
 # ============================================================================
 # DUPLICATE DETECTION
 # ============================================================================
-# ============================================================================
-# DUPLICATE DETECTION
-# ============================================================================
 _FN_KEY_COLS = [_k(FLIGHT_PREFIX, i) for i in range(1, MAX_FLIGHTS + 1)]
 _DT_KEY_COLS = [_k(DATE_PREFIX, i) for i in range(1, MAX_FLIGHTS + 1)]
 _AP_KEY_COLS = [_k(AIRPORT_PREFIX, i) for i in range(1, MAX_FLIGHTS + 2)]
 DUP_KEY_COLS = (
-    ["ETICKETNO", "AIRLINEPNR", "PAXNAME"]
+    ["GDSPNR", "PAXNAME"]
     + _FN_KEY_COLS + _DT_KEY_COLS + _AP_KEY_COLS
 )
 
-def _clean_eticket(v) -> str:
-    """Return '' for null, too short, or date-like ticket numbers."""
-    if _isna(v):
-        return ""
-    s = str(v).strip().upper()
-    if len(s) < 3 or _RE_DATE_LIKE.fullmatch(s):
-        return ""
-    return s
-
 
 def _clean_pnr(v) -> str:
-    """Return '' for null or '/' PNR values."""
+    """Return '' for null or '/' GDSPNR values."""
     if _isna(v):
         return ""
     s = str(v).strip().upper()
     return "" if s == "/" else s
 
 
-def _dup_key(row) -> bytes:
+def _clean_name(v) -> str:
+    """Return '' for a null PAXNAME. 'NAN' / 'Nan' are kept as real names."""
+    if _is_blank(v):
+        return ""
+    s = str(v).strip()
+    if s in ("nan", "NaT", "None", "NULL", "null"):
+        return ""
+    return s.upper()
+
+
+def _dup_key(row) -> bytes | None:
     """
-    PAXNAME + FlightNumber1..4 + DepartureDate1..4 + Airport1..5,
-    plus ETICKETNO and/or AIRLINEPNR when present.
-    A missing value stays as '' in its own position.
+    GDSPNR + PAXNAME present : GDSPNR, PAXNAME, FlightNo, FlightDate, Airport
+    Only GDSPNR present      : GDSPNR, FlightNo, FlightDate, Airport
+    Only PAXNAME present   : PAXNAME, FlightNo, FlightDate, Airport
+    Neither present        : None (row is kept, no duplicate detection)
+
+    A null GDSPNR / PAXNAME stays as '' in its own position, so a GDSPNR-only key
+    can never collide with a name-only key.
     """
-    parts = [
-        _clean_eticket(row.get("ETICKETNO")),
-        _clean_pnr(row.get("AIRLINEPNR")),
-        str(row["PAXNAME"]).strip().upper(),
-    ]
+    gds_pnr = _clean_pnr(row.get("GDSPNR"))        # '/' counts as null
+    name = _clean_name(row.get("PAXNAME"))
+    if not gds_pnr and not name:
+        return None
+
+    parts = [gds_pnr, name]
 
     for c in _FN_KEY_COLS:
         v = row.get(c)
@@ -617,16 +601,14 @@ def _dup_key(row) -> bytes:
 def find_batch_duplicates(batch: list[dict], seen_keys: set):
     dup_indices: list[int] = []
     for idx, row in enumerate(batch):
-        # No PAXNAME: keep the row and skip duplicate detection
-        if _isna(row.get("PAXNAME")):
-            continue
         key = _dup_key(row)
+        if key is None:          # no GDSPNR and no PAXNAME: keep the row
+            continue
         if key in seen_keys:
             dup_indices.append(idx)
         else:
             seen_keys.add(key)
     return dup_indices, seen_keys
-
 
 # ============================================================================
 # PROCESS ONE BATCH
@@ -705,8 +687,8 @@ def process_table(
 
     print(f"  Detected {len(src_cols)} columns.")
 
-    ensure_rejection_table(con, src_cols, rejection_table, clear=CLEAR_REJECTION_TABLE)
-    ensure_target_table(con, src_cols, target_table)
+    ensure_rejection_table(con, source, rejection_table, clear=CLEAR_REJECTION_TABLE)
+    ensure_target_table(con, source, target_table)
 
     rej_cols = src_cols + ["RejectionReason"]
     str_schema = {c: pl.String for c in src_cols}
