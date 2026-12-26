@@ -16,8 +16,9 @@ JourneyDate  = DepartureDate of the lowest LegNo
 IsTimeLimit  = REFERENCE_DATE <= Deadline
 NonEU        = airport NOT IN (CodeIso2Country not null and not 'TR' / 'MA')
 TimeLimit    = 2 (Turkey), 3 (Germany), configured maximum (MAX)
+ExpireDate   = Deadline for L1 / L2 (no limit found: NULL)
 
-Each run first sets the four output columns to NULL on ALL rows, then fills
+Each run first sets the six output columns to NULL on ALL rows, then fills
 EUEligible IS TRUE rows. Both steps are in one transaction.
 An eligible row with no result (NULL ConnectionID, or a connection with a
 missing LegNo / DepartureDate) is set to NULL.
@@ -43,6 +44,8 @@ OUTPUT_COLUMNS = {
     "IsTimeLimitL2": "BOOLEAN",
     "TimeLimitL1": "DOUBLE",
     "TimeLimitL2": "DOUBLE",
+    "ExpireDateL1": "DATE",
+    "ExpireDateL2": "DATE",
 }
 
 
@@ -122,7 +125,7 @@ def add_years(dates: pd.Series, years: pd.Series) -> pd.Series:
 
 
 def calculate(legs, airports, airlines, has_single: bool) -> pd.DataFrame:
-    """One row per ConnectionID with the winning rule and flags."""
+    """One row per ConnectionID with the winning rule, flags and expiry dates."""
     legs = legs.copy()
     legs["LegNo"] = pd.to_numeric(legs["LegNo"], errors="coerce")
     legs["DepartureDate"] = pd.to_datetime(
@@ -204,6 +207,7 @@ def calculate(legs, airports, airlines, has_single: bool) -> pd.DataFrame:
         )
         deadline = add_years(conn["journey_date"], years).mask(germany, german_deadline)
         conn[f"TimeLimit{level}"] = years
+        conn[f"ExpireDate{level}"] = deadline
         conn[f"IsTimeLimit{level}"] = REFERENCE_DATE <= deadline
 
     return conn.reset_index()[["ConnectionID", "rule", *OUTPUT_COLUMNS]]
