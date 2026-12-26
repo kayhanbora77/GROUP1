@@ -16,7 +16,8 @@ COPY (
         
         ScheduledDeparture, ScheduledArrival, ActualDeparture, ActualArrival,
         DelayMissConnection,
-        CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection
+        CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection,
+        ExpireDateL1, ExpireDateL2
         
     FROM TA_STANDARD_AKBAR_V2VF_CANDIVERDELAY
     ORDER BY ConnectionID, LegNo

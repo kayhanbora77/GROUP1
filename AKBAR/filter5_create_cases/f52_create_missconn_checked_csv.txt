@@ -17,7 +17,8 @@ COPY (
         ScheduledDeparture, ScheduledArrival, ActualDeparture, ActualArrival,
         DelayMissConnection,
 
-        CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection
+        CASE WHEN IsMissConnection THEN 1 ELSE 0 END AS IsMissConnection,
+        ExpireDateL1, ExpireDateL2
 
     FROM TA_STANDARD_AKBAR_V2VF_MISSCONN
     WHERE ConnectionID IN (
@@ -26,4 +27,4 @@ COPY (
         WHERE IsMissConnection IS TRUE
     )
     ORDER BY ConnectionID, LegNo
-) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\AkbarV2\Cases\Checked\TA_STANDARD_AKBAR_VF_MISSCONN_CHECKED.csv' (HEADER, DELIMITER ',');
+) TO 'C:\Users\cagri\Desktop\Group1_REAnalyse\AkbarV2\Cases\Checked\TA_STANDARD_AKBAR_V2VF_MISSCONN_CHECKED.csv' (HEADER, DELIMITER ',');
