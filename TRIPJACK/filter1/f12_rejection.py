@@ -67,17 +67,17 @@ REJECTION_TABLE = "TRIPJACK_REJECTED"  # output table for rejected rows
 
 CLEAR_REJECTION_TABLE = False  # True: drop + recreate the rejection table each run
 
-MAX_FLIGHTS = 4
+MAX_FLIGHTS = 5
 MAX_FLTNO_LEN = 7
 BATCH_SIZE = 200_000
 
 DATE_YEAR_MIN = 2015
 DATE_YEAR_MAX = 2030
 
-AIRLINE_PREFIX = "AIRLINE"  # AIRLINECODE1..4; set to None to skip airline validation
-FLIGHT_PREFIX = "FLIGHTNO"
-DATE_PREFIX = "FLIGHTDATE"   # was "FLIGHTEDATE" (typo) -> every row was rejected
-AIRPORT_PREFIX = "AIRPORT"
+AIRLINE_PREFIX = "Airline"  # Only Airline not Airline1,2,3,4
+FLIGHT_PREFIX = "FlightNumber"
+DATE_PREFIX = "DepartureDateLocal"   # was "FLIGHTEDATE" (typo) -> every row was rejected
+AIRPORT_PREFIX = "AirportIATACode"
 
 REJECT_SAME_AIRPORT = True  # True: reject rows where AIRPORT1 == AIRPORT2
 
@@ -267,7 +267,7 @@ def check_missing_required_slot(row):
 
 
 def check_airport_present(row):
-    missing = [c for c in ("AIRPORT1", "AIRPORT2") if _is_blank(row.get(c))]
+    missing = [c for c in (f"{AIRPORT_PREFIX}1", f"{AIRPORT_PREFIX}2") if _is_blank(row.get(c))]    
     if missing:
         return True, f"{Reason.AP_NULL} ({', '.join(missing)})"
     if REJECT_SAME_AIRPORT:
@@ -397,19 +397,17 @@ def check_flightdate_chronology(row):
 
 
 def check_airline_code(row):
+    """Validate the single Airline column (2-3 alphanumeric characters)."""
     if AIRLINE_PREFIX is None:
         return False, None
-    reasons = []
-    for i in range(1, MAX_FLIGHTS + 1):
-        col = _k(AIRLINE_PREFIX, i)
-        ac = row.get(col)
-        if _isna(ac):
-            continue
-        ac_str = str(ac).strip()
-        if not _RE_AIRLINECODE_23.fullmatch(ac_str):
-            reasons.append(f"{Reason.AC_BAD_FORMAT} col={col!r} val={ac_str!r}")
-    if reasons:
-        return True, "; ".join(reasons)
+
+    ac = row.get(AIRLINE_PREFIX)   # one column, no numeric suffix
+    if _isna(ac):
+        return False, None
+
+    ac_str = str(ac).strip()
+    if not _RE_AIRLINECODE_23.fullmatch(ac_str):
+        return True, f"{Reason.AC_BAD_FORMAT} col={AIRLINE_PREFIX!r} val={ac_str!r}"
     return False, None
 
 
