@@ -51,6 +51,8 @@ VARCHAR_COLS = {
     "AIRLINECODE", "ETICKETNO", *FLIGHT_NUMBER_COLS, *AIRPORT_COLS,
 }
 
+NUMERIC_TEXT_COLS = { "TDNR", "ORIT", "ORIGINALTKTNO", "YEAR", "HOUR", "MIN",}
+
 NULL_WORDS = {"null", "none", "nan", "n/a"}
 
 IATA_RE = r"^([A-Za-z][A-Za-z0-9]|[0-9][A-Za-z])"
@@ -104,6 +106,8 @@ def clean_text_columns(df: pl.DataFrame) -> pl.DataFrame:
     exprs = []
     for c in df.columns:
         s = pl.col(c).str.strip_chars()
+        if c == "ETICKETNO": s = s.str.replace(r"\.0$", "")
+        
         is_null = ( (s == "") | s.str.to_lowercase().is_in(NULL_WORDS))
         
         exprs.append( pl.when(is_null)
