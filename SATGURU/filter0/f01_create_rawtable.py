@@ -51,8 +51,7 @@ VARCHAR_COLS = {
     "AIRLINECODE", "ETICKETNO", *FLIGHT_NUMBER_COLS, *AIRPORT_COLS,
 }
 
-NULL_WORDS = ["nan", "none", "null"]
-NO_NULLWORD_COLS = set(AIRPORT_COLS)   # "NAN" = Nadi is a valid IATA code
+NULL_WORDS = {"null", "none", "nan", "n/a"}
 
 IATA_RE = r"^([A-Za-z][A-Za-z0-9]|[0-9][A-Za-z])"
 
@@ -99,17 +98,20 @@ def read_excel_file(path: str) -> pl.DataFrame:
     return df
 
 # ----------------------------------------------------------------------
-# STEP 2 - TRIM TEXT, BLANK -> NULL, ADD Id / SourceFile
+# STEP 2 - TRIM TEXT, BLANK -> NULL
 # ----------------------------------------------------------------------
 def clean_text_columns(df: pl.DataFrame) -> pl.DataFrame:
     exprs = []
     for c in df.columns:
         s = pl.col(c).str.strip_chars()
-        if c in NO_NULLWORD_COLS:
-            is_null = (s == "") | (s == "NULL")        # exact upper-case NULL text only
-        else:
-            is_null = (s == "") | s.str.to_lowercase().is_in(NULL_WORDS)
-        exprs.append(pl.when(is_null).then(None).otherwise(s).alias(c))
+        is_null = ( (s == "") | s.str.to_lowercase().is_in(NULL_WORDS))
+        
+        exprs.append( pl.when(is_null)
+            .then(None)
+            .otherwise(s)
+            .alias(c)
+        )
+
     return df.with_columns(exprs)
 
 
