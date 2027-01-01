@@ -67,8 +67,10 @@ def normalize_flight_number(value: str | None) -> str | None:
     Examples:
         BI097   -> BI97,  Airline Iata Code=BI
         AC057   -> AC57,  Airline Iata Code=AC
-        BG048   -> BG48,  Airline Iata Code=BG
-        P0915   -> P915,  Airline Iata Code=P9
+        BG048   -> BG48,  Airline Iata Code=BG        
+        P0915   -> P0915, Airline Iata Code=P0
+        P0301   -> P0301, Airline Iata Code=P0
+        P0708   -> P0708, Airline Iata Code=P0
         8U0438  -> 8U438, Airline Iata Code=8U
         4Z0179  -> 4Z179, Airline Iata Code=4Z
         8M0233  -> 8M233, Airline Iata Code=8M
@@ -82,10 +84,6 @@ def normalize_flight_number(value: str | None) -> str | None:
 
     if not value or value.lower() in NULL_WORDS:
         return None
-
-    # Special handling for P followed by zero-padded flight digits For SATGURU only
-    if re.fullmatch(r"P0[0-9]+", value):
-        return "P" + value[1:].lstrip("0")
 
     # At least 2 characters: airline code + flight number
     if len(value) < 3:
