@@ -134,21 +134,40 @@ def add_uuid_and_source(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
 # ----------------------------------------------------------------------
 def process_flight_columns(df: pl.DataFrame) -> pl.DataFrame:
     expressions = []
+
     for col in FLIGHT_NUMBER_COLS:
         if col not in df.columns:
             continue
         suffix = col.removeprefix("FLIGHTNUMBER")
-
-        no_space = (pl.col(col).str.replace_all(r"\s+", "").str.to_uppercase())
-        cleaned = (
-            pl.when(no_space.str.to_lowercase().is_in(NULL_WORDS))
-            .then(None)
-            .otherwise(no_space)
+        # Remove spaces and normalize uppercase
+        no_space = (
+            pl.col(col)
+            .str.replace_all(r"\s+", "")
+            .str.to_uppercase()
         )
-        # AIRLINECODE1-4; the source AIRLINECODE column is left unchanged.
-        expressions.append(cleaned.str.extract(IATA_RE, 1).alias(f"AIRLINECODE{suffix}"))
+        # Remove leading zeros after the airline code
+        cleaned = (
+            no_space
+            .str.replace(r"^([A-Z0-9]{2})0+(\d+)$", "${1}${2}")
+        )
+        # Convert NULL-like values to actual NULL
+        cleaned = (
+            pl.when(
+                (cleaned == "") |
+                cleaned.str.to_lowercase().is_in(NULL_WORDS)
+            ).then(None)
+            .otherwise(cleaned)
+        )
+        # Extract airline code
+        expressions.append(
+            cleaned.str.extract(IATA_RE, 1)
+            .alias(f"AIRLINECODE{suffix}")
+        )
+        # Store cleaned flight number
         expressions.append(cleaned.alias(col))
+
     return df.with_columns(expressions)
+
 
 # ----------------------------------------------------------------------
 # STEP 4 - PARSE DATES
@@ -219,33 +238,6 @@ def insert_into_duckdb(df: pl.DataFrame, db_path: str, table_name: str) -> None:
     finally:
         con.close()
 
-# ----------------------------------------------------------------------
-# STEP 6 - FIX BS FLIGHT NUMBERS ('^BS\d+A$')
-# ----------------------------------------------------------------------
-def fix_flightno_suffix(db_path: str, table_name: str) -> None:
-    """Strip the stray trailing 'A' from BS flight numbers (e.g. BS123A -> BS123)."""
-    validate_table_name(table_name)
-    table_sql = ".".join(quote_identifier(p) for p in table_name.split("."))
-    pattern = r"^BS\d+A$"
-
-    con = duckdb.connect(db_path)
-    try:
-        existing = {r[0] for r in con.execute(f"DESCRIBE {table_sql}").fetchall()}
-        for col in FLIGHT_NUMBER_COLS:
-            if col not in existing:
-                continue
-            col_sql = quote_identifier(col)
-            n = con.execute(
-                f"SELECT COUNT(*) FROM {table_sql} WHERE regexp_matches({col_sql}, ?)", [pattern]
-            ).fetchone()[0]
-            if n:
-                con.execute(
-                    f"UPDATE {table_sql} SET {col_sql} = regexp_replace({col_sql}, 'A$', '') "
-                    f"WHERE regexp_matches({col_sql}, ?)", [pattern]
-                )
-            print(f"{col} fix: {n:,} row(s) updated")
-    finally:
-        con.close()
 
 # ----------------------------------------------------------------------
 # MAIN
@@ -274,7 +266,6 @@ def main() -> None:
 
     print(f"\nProcessed rows (all files combined): {combined.height:,}")
     insert_into_duckdb(combined, DB_PATH, TABLE_NAME)
-    fix_flightno_suffix(DB_PATH, TABLE_NAME)
-
+    
 if __name__ == "__main__":
     main()
