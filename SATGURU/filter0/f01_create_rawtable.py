@@ -1,22 +1,14 @@
 """
 process_flight_excel.py (Multi-file Excel Loader for DuckDB)
 
-1. Finds every Excel file matching EXCEL_GLOB in EXCEL_FOLDER (skipping "~$" lock files).
-2. Reads each file with Polars (calamine), normalizes column headers (trim + uppercase),
-   and casts all columns to String to preserve codes and leading zeros.
-3. Trims text values, strips trailing ".0" from NUMERIC_TEXT_COLS, and converts blank or
-   NULL_WORDS values (case-insensitive) to NULL.
-4. Adds a UUID ("Id") and source filename ("SOURCEFILE") to every row.
-5. Cleans FLIGHTNUMBER1-4 (strips whitespace, uppercases, removes leading zeros after
-   2-char carrier codes, normalizes NULL-like values) and extracts AIRLINECODE1-4 via IATA_RE.
-6. Parses DEPARTUREDATE1-4 using day-first formats (e.g., 02/01/2023 = 2 January 2023)
-   and logs warnings for unparseable non-null values.
-7. Concatenates all non-empty DataFrames diagonally into a single Polars DataFrame.
-8. Loads the combined dataset into DuckDB (optionally dropping/recreating the table when
-   TRUNCATE_BEFORE_LOAD is True) inside a transaction with row-count verification.
+1.Excel ingestion: Reads multiple .xlsx files using Polars and calamine.
+2.Data cleaning: Trims whitespace, converts NULL-like values to actual NULL, and removes trailing .0 from selected columns.
+3.Metadata: Generates UUIDs and records source filenames.
+4.Flight normalization: Converts BS0346 to BS346 and extracts airline codes.
+5.Date parsing: Converts departure dates using day-first formats.
+6.Data consolidation: Combines all files using pl.concat(..., how="diagonal").
+7.DuckDB loading: Drops and recreates SATGURU_RAW, inserts the data, and verifies row counts inside a transaction.
 """
-
-
 import glob
 import os
 import re
@@ -28,14 +20,11 @@ import polars as pl
 # ----------------------------------------------------------------------
 # CONFIG
 # ----------------------------------------------------------------------
-
 EXCEL_FOLDER = r"C:\Users\cagri\Desktop\Group1_REAnalyse\SatGuru\filter0"
 EXCEL_GLOB = "*.xlsx"  # Change to "*.xls" if your files use that extension
 
 DB_PATH = r"C:\DuckDB\my_db.duckdb"
 TABLE_NAME = "SATGURU_RAW"
-
-TRUNCATE_BEFORE_LOAD = True
 
 FLIGHT_NUMBER_COLS = [f"FLIGHTNUMBER{i}" for i in range(1, 5)]
 DATE_COLS = [f"DEPARTUREDATE{i}" for i in range(1, 5)]
@@ -126,8 +115,12 @@ def clean_text_and_number_columns(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def add_uuid_and_source(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
-    if "Id" in df.columns:
-        raise ValueError("Source file already contains an 'Id' column.")
+    if any(c.upper() == "ID" for c in df.columns):
+        raise ValueError("Source file already contains an ID column.")
+
+    if any(c.upper() == "SOURCEFILE" for c in df.columns):
+        raise ValueError("Source file already contains a SOURCEFILE column.")
+
     ids = pl.Series("Id", [str(uuid.uuid4()) for _ in range(df.height)], dtype=pl.String)
     df = df.with_columns(ids, pl.lit(source_name).alias("SOURCEFILE"))
     return df.select(["Id", "SOURCEFILE", *[c for c in df.columns if c not in ("Id", "SOURCEFILE")]])
@@ -149,9 +142,9 @@ def process_flight_columns(df: pl.DataFrame) -> pl.DataFrame:
             .str.to_uppercase()
         )
         # Remove leading zeros after the airline code
-        cleaned = (
-            no_space
-            .str.replace(r"^([A-Z0-9]{2})0+(\d+)$", "${1}${2}")
+        cleaned = no_space.str.replace(
+            r"^([A-Z]{2,3}|[A-Z])0+([1-9][0-9]*)$",
+            "${1}${2}"
         )
         # Convert NULL-like values to actual NULL
         cleaned = (
@@ -175,7 +168,10 @@ def process_flight_columns(df: pl.DataFrame) -> pl.DataFrame:
 # ----------------------------------------------------------------------
 # STEP 4 - PARSE DATES
 # ----------------------------------------------------------------------
-def parse_dates(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
+def parse_dates(df: pl.DataFrame, source_name: str) -> tuple[pl.DataFrame, int]:
+    """Parse departure dates and return (DataFrame, total invalid date cells)."""
+    invalid_date_count = 0
+
     for col in DATE_COLS:
         if col not in df.columns:
             continue
@@ -186,13 +182,60 @@ def parse_dates(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
         ])
         result = df.with_columns(parsed.alias("__parsed"))
 
-        bad = result.filter(pl.col(col).is_not_null() & pl.col("__parsed").is_null()).select(col)
-        if bad.height:
-            print(f"\nWARNING [{source_name}]: {bad.height:,} invalid date value(s) in {col}:")
+        bad = result.filter(
+            pl.col(col).is_not_null() & pl.col("__parsed").is_null()
+        ).select(col)
+        invalid_count = bad.height
+        invalid_date_count += invalid_count
+
+        if invalid_count:
+            print(f"\nWARNING [{source_name}]: {invalid_count:,} invalid date value(s) in {col}:")
             print(bad.unique().head(20))
 
         df = result.with_columns(pl.col("__parsed").alias(col)).drop("__parsed")
-    return df
+
+    return df, invalid_date_count
+
+
+def print_file_summary(
+    source_name: str,
+    df: pl.DataFrame,
+    invalid_date_count: int,
+) -> None:
+    """Print per-file quality metrics after cleaning and normalization."""
+    row_count = df.height
+
+    # Count missing flight-number cells across all expected flight columns.
+    # A missing column contributes one missing value per source row.
+    missing_flight_cells = 0
+    for col in FLIGHT_NUMBER_COLS:
+        if col in df.columns:
+            missing_flight_cells += df.get_column(col).null_count()
+        else:
+            missing_flight_cells += row_count
+
+    # Also report rows where none of the expected flight numbers is populated.
+    available_flight_cols = [c for c in FLIGHT_NUMBER_COLS if c in df.columns]
+    if available_flight_cols:
+        rows_without_any_flight = df.select(
+            pl.all_horizontal([pl.col(c).is_null() for c in available_flight_cols]).sum()
+        ).item()
+        # If an expected column is absent, the available columns still determine
+        # whether a row has any flight number; missing-column cells are counted above.
+    else:
+        rows_without_any_flight = row_count
+
+    duplicate_ids = (
+        df.get_column("Id").is_duplicated().sum()
+        if "Id" in df.columns else 0
+    )
+
+    print(f"\n--- FILE QUALITY SUMMARY: {source_name} ---")
+    print(f"Rows processed:                  {row_count:,}")
+    print(f"Invalid departure-date values:   {invalid_date_count:,}")
+    print(f"Missing flight-number cells:     {missing_flight_cells:,}")
+    print(f"Rows with no flight number:      {rows_without_any_flight:,}")
+    print(f"Duplicate generated IDs:         {duplicate_ids:,}")
 
 # ----------------------------------------------------------------------
 # STEP 5 - INSERT INTO DUCKDB
@@ -214,8 +257,7 @@ def insert_into_duckdb(df: pl.DataFrame, db_path: str, table_name: str) -> None:
 
         con.execute("BEGIN TRANSACTION")
         try:
-            if TRUNCATE_BEFORE_LOAD:
-                con.execute(f"DROP TABLE IF EXISTS {table_sql}")
+            con.execute(f"DROP TABLE IF EXISTS {table_sql}")
             con.execute(
                 f"CREATE TABLE IF NOT EXISTS {table_sql} AS "
                 f"SELECT {select_sql} FROM flight_data_df WHERE FALSE"
@@ -259,7 +301,8 @@ def main() -> None:
         df = clean_text_and_number_columns(df)        
         df = add_uuid_and_source(df, name)
         df = process_flight_columns(df)
-        df = parse_dates(df, name)
+        df, invalid_date_count = parse_dates(df, name)
+        print_file_summary(name, df, invalid_date_count)
         frames.append(df)
 
     if not frames:
