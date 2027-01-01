@@ -83,6 +83,10 @@ def normalize_flight_number(value: str | None) -> str | None:
     if not value or value.lower() in NULL_WORDS:
         return None
 
+    # Special handling for P followed by zero-padded flight digits For SATGURU only
+    if re.fullmatch(r"P0[0-9]+", value):
+        return "P" + value[1:].lstrip("0")
+
     # At least 2 characters: airline code + flight number
     if len(value) < 3:
         return value
