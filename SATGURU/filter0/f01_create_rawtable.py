@@ -1,18 +1,21 @@
 """
 process_flight_excel.py (Multi-file Excel Loader for DuckDB)
 
-1. Reads every Excel file matching EXCEL_GLOB from EXCEL_FOLDER using Polars.
-2. Normalizes column names (trim + uppercase).
-3. Converts all columns to String to preserve ticket numbers, codes and
-   leading zeros.
-4. Trims text values and converts blank/null-like values to NULL.
-5. Adds a UUID ("Id") and source filename ("SOURCEFILE") to every row.
-6. Cleans FLIGHTNUMBER1-4 and extracts AIRLINECODE1-4.
-7. Parses DEPARTUREDATE1-4 (day first: 02/01/2023 = 2 January 2023).
-8. Combines data from all Excel files into a single Polars DataFrame.
-9. Loads the consolidated dataset into a DuckDB table.
-10. Removes the trailing 'A' from flight numbers matching '^BS\\d+A$'.
+1. Finds every Excel file matching EXCEL_GLOB in EXCEL_FOLDER (skipping "~$" lock files).
+2. Reads each file with Polars (calamine), normalizes column headers (trim + uppercase),
+   and casts all columns to String to preserve codes and leading zeros.
+3. Trims text values, strips trailing ".0" from NUMERIC_TEXT_COLS, and converts blank or
+   NULL_WORDS values (case-insensitive) to NULL.
+4. Adds a UUID ("Id") and source filename ("SOURCEFILE") to every row.
+5. Cleans FLIGHTNUMBER1-4 (strips whitespace, uppercases, removes leading zeros after
+   2-char carrier codes, normalizes NULL-like values) and extracts AIRLINECODE1-4 via IATA_RE.
+6. Parses DEPARTUREDATE1-4 using day-first formats (e.g., 02/01/2023 = 2 January 2023)
+   and logs warnings for unparseable non-null values.
+7. Concatenates all non-empty DataFrames diagonally into a single Polars DataFrame.
+8. Loads the combined dataset into DuckDB (optionally dropping/recreating the table when
+   TRUNCATE_BEFORE_LOAD is True) inside a transaction with row-count verification.
 """
+
 
 import glob
 import os
