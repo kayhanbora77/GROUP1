@@ -52,9 +52,7 @@ VARCHAR_COLS = {
 }
 
 NUMERIC_TEXT_COLS = { "TDNR", "ORIT", "ORIGINALTKTNO", "YEAR", "HOUR", "MIN",}
-
 NULL_WORDS = {"null", "none", "nan", "n/a"}
-
 IATA_RE = r"^([A-Za-z][A-Za-z0-9]|[0-9][A-Za-z])"
 
 # ----------------------------------------------------------------------
@@ -104,31 +102,28 @@ def read_excel_file(path: str) -> pl.DataFrame:
 # ----------------------------------------------------------------------
 def clean_text_columns(df: pl.DataFrame) -> pl.DataFrame:
     exprs = []
+
     for c in df.columns:
         s = pl.col(c).str.strip_chars()
-        if c == "ETICKETNO": s = s.str.replace(r"\.0$", "")
-        
-        is_null = ( (s == "") | s.str.to_lowercase().is_in(NULL_WORDS))
-        
-        exprs.append( pl.when(is_null)
+
+        # Remove trailing .0 from numeric-text columns
+        if c in NUMERIC_TEXT_COLS:
+            s = s.str.replace(r"\.0$", "")
+
+        # Convert blank and NULL-like strings to actual NULL
+        is_null = (
+            (s == "") |
+            s.str.to_lowercase().is_in(NULL_WORDS)
+        )
+
+        exprs.append(
+            pl.when(is_null)
             .then(None)
             .otherwise(s)
             .alias(c)
         )
 
     return df.with_columns(exprs)
-
-
-def check_ticket_numbers(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
-    """Drop a trailing '.0' and warn about tickets stored as scientific notation."""
-    if "ETICKETNO" not in df.columns:
-        return df
-    df = df.with_columns(pl.col("ETICKETNO").str.replace(r"\.0$", ""))
-    bad = df.filter(pl.col("ETICKETNO").str.contains(r"(?i)^\d+(\.\d+)?E\+?\d+$"))
-    if bad.height:
-        print(f"\nWARNING [{source_name}]: {bad.height:,} ETICKETNO value(s) are in "
-              "scientific notation. Digits may be lost; check the source file.")
-    return df
 
 
 def add_uuid_and_source(df: pl.DataFrame, source_name: str) -> pl.DataFrame:
@@ -270,8 +265,7 @@ def main() -> None:
         if df.height == 0:
             print(f"  {name}: empty, skipped")
             continue
-        df = clean_text_columns(df)
-        df = check_ticket_numbers(df, name)
+        df = clean_text_columns(df)        
         df = add_uuid_and_source(df, name)
         df = process_flight_columns(df)
         df = parse_dates(df, name)
