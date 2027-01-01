@@ -100,29 +100,25 @@ def read_excel_file(path: str) -> pl.DataFrame:
 # ----------------------------------------------------------------------
 # STEP 2 - TRIM TEXT, BLANK -> NULL
 # ----------------------------------------------------------------------
-def clean_text_columns(df: pl.DataFrame) -> pl.DataFrame:
+def clean_text_and_number_columns(df: pl.DataFrame) -> pl.DataFrame:
     exprs = []
 
     for c in df.columns:
         s = pl.col(c).str.strip_chars()
-
         # Remove trailing .0 from numeric-text columns
         if c in NUMERIC_TEXT_COLS:
             s = s.str.replace(r"\.0$", "")
-
         # Convert blank and NULL-like strings to actual NULL
         is_null = (
             (s == "") |
             s.str.to_lowercase().is_in(NULL_WORDS)
         )
-
         exprs.append(
             pl.when(is_null)
             .then(None)
             .otherwise(s)
             .alias(c)
         )
-
     return df.with_columns(exprs)
 
 
@@ -143,7 +139,7 @@ def process_flight_columns(df: pl.DataFrame) -> pl.DataFrame:
             continue
         suffix = col.removeprefix("FLIGHTNUMBER")
 
-        no_space = pl.col(col).str.replace_all(r"\s+", "")
+        no_space = (pl.col(col).str.replace_all(r"\s+", "").str.to_uppercase())
         cleaned = (
             pl.when(no_space.str.to_lowercase().is_in(NULL_WORDS))
             .then(None)
@@ -265,7 +261,7 @@ def main() -> None:
         if df.height == 0:
             print(f"  {name}: empty, skipped")
             continue
-        df = clean_text_columns(df)        
+        df = clean_text_and_number_columns(df)        
         df = add_uuid_and_source(df, name)
         df = process_flight_columns(df)
         df = parse_dates(df, name)
