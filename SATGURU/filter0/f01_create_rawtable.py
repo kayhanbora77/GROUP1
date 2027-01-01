@@ -59,6 +59,55 @@ def validate_table_name(name: str) -> None:
     if not parts or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", p) for p in parts):
         raise ValueError(f"Invalid DuckDB table name: {name!r}")
 
+
+def normalize_flight_number(value: str | None) -> str | None:
+    """
+    Airline IATA code is always exactly 2 characters.
+
+    Examples:
+        BI097   -> BI97,  Airline Iata Code=BI
+        AC057   -> AC57,  Airline Iata Code=AC
+        BG048   -> BG48,  Airline Iata Code=BG
+        P0915   -> P915,  Airline Iata Code=P9
+        8U0438  -> 8U438, Airline Iata Code=8U
+        4Z0179  -> 4Z179, Airline Iata Code=4Z
+        8M0233  -> 8M233, Airline Iata Code=8M
+        EK0008  -> EK8,   Airline Iata Code=EK
+    """
+
+    if value is None:
+        return None
+
+    value = re.sub(r"\s+", "", str(value)).upper()
+
+    if not value or value.lower() in NULL_WORDS:
+        return None
+
+    # At least 2 characters: airline code + flight number
+    if len(value) < 3:
+        return value
+
+    airline_code = value[:2]
+    flight_number = value[2:]
+
+    # Validate airline code: letter/digit combinations
+    if not re.fullmatch(IATA_RE, airline_code):
+        return value
+
+    # Validate numeric flight number
+    if not flight_number.isdigit():
+        return value
+
+    # Remove leading zeros
+    flight_number = flight_number.lstrip("0")
+
+    # Reject flight numbers containing only zeros
+    if not flight_number:
+        return airline_code
+
+    return airline_code + flight_number
+
+
 # ----------------------------------------------------------------------
 # STEP 1 - FIND + READ EXCEL FILES
 # ----------------------------------------------------------------------
@@ -134,33 +183,23 @@ def process_flight_columns(df: pl.DataFrame) -> pl.DataFrame:
     for col in FLIGHT_NUMBER_COLS:
         if col not in df.columns:
             continue
+
         suffix = col.removeprefix("FLIGHTNUMBER")
-        # Remove spaces and normalize uppercase
-        no_space = (
-            pl.col(col)
-            .str.replace_all(r"\s+", "")
-            .str.to_uppercase()
-        )
-        # Remove leading zeros after the airline code
-        cleaned = no_space.str.replace(
-            r"^([A-Z]{2,3}|[A-Z])0+([1-9][0-9]*)$",
-            "${1}${2}"
-        )
-        # Convert NULL-like values to actual NULL
-        cleaned = (
-            pl.when(
-                (cleaned == "") |
-                cleaned.str.to_lowercase().is_in(NULL_WORDS)
-            ).then(None)
-            .otherwise(cleaned)
+
+        # Normalize flight numbers using Python function
+        cleaned = pl.col(col).map_elements(
+            normalize_flight_number,
+            return_dtype=pl.String
         )
         # Extract airline code
         expressions.append(
             cleaned.str.extract(IATA_RE, 1)
             .alias(f"AIRLINECODE{suffix}")
         )
-        # Store cleaned flight number
-        expressions.append(cleaned.alias(col))
+        # Store normalized flight number
+        expressions.append(
+            cleaned.alias(col)
+        )
 
     return df.with_columns(expressions)
 
