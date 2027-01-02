@@ -50,10 +50,6 @@ DATE_COLS = [
 AIRPORT_COLS = [f"{AIRPORT_PREFIX}{i + 1}" for i in range(MAX_AIRPORTS)]
 DYNAMIC_COLS = FLIGHT_COLS + DATE_COLS + AIRPORT_COLS
 
-_RE_FLTNO = re.compile(r"^[A-Z]{2,3}\d+$")  # Fixed: only letters, not alphanumeric
-_RE_SCI_NOTATION = re.compile(r"^(\d+)(?:\.0+)?E\+?(\d+)$", re.IGNORECASE)
-_RE_FLTNO_WITH_SPACE = re.compile(r"^([A-Z]{1,3})\s+(\d+)$", re.IGNORECASE)  # Handle "G 217", "K 1475"
-
 STATIC_COLS = [
     "SOURCEFILE",
     "PAXNAME",
@@ -82,90 +78,6 @@ def _isna(val) -> bool:
     if isinstance(val, str) and val.strip() == "":
         return True
     return False
-
-
-def _fix_scientific_notation(fn: str) -> str:
-    """Collapse Excel-mangled scientific notation, e.g. '6.00E+78' -> '6E78'."""
-    if not isinstance(fn, str):
-        fn = str(fn)
-    m = _RE_SCI_NOTATION.fullmatch(fn.strip())
-    if not m:
-        return fn
-    mantissa, exponent = m.group(1), m.group(2)
-    return f"{mantissa}E{exponent}"
-
-
-def normalize_flight_numbers(row: dict) -> dict:
-    """
-    Normalize flight numbers:
-    - Remove spaces: "G 217" -> "G217", "K 1475" -> "K1475"
-    - Strip leading zeros: "SV0020" -> "SV20"
-    - Fix scientific notation: "6.00E+78" -> "6E78"
-    """
-    row = dict(row)
-    for i in range(1, MAX_FLIGHTS + 1):
-        fn = row.get(f"{FLIGHT_PREFIX}{i}")
-        if not _isna(fn):
-            fn_str = str(fn).strip()
-            
-            # Fix scientific notation first
-            fn_str = _fix_scientific_notation(fn_str)
-            
-            # Remove spaces between letters and numbers: "G 217" -> "G217"
-            fn_str = re.sub(r'\s+', '', fn_str)
-            
-            fn_upper = fn_str.upper()
-            
-            # Check if it matches the pattern with space removed
-            if _RE_FLTNO.fullmatch(fn_upper):
-                row[f"{FLIGHT_PREFIX}{i}"] = _normalize_flightno(fn_upper)
-            else:
-                # Try to extract airline code and number even if format is slightly off
-                normalized = _normalize_any_flightno(fn_upper)
-                if normalized:
-                    row[f"{FLIGHT_PREFIX}{i}"] = normalized
-                else:
-                    row[f"{FLIGHT_PREFIX}{i}"] = fn_upper
-    return row
-
-
-def _normalize_flightno(fn: str) -> str:
-    """
-    Remove leading zeros between the alphabetic prefix and the numeric suffix.
-    E.g.  SV0020 → SV20,  AF0459 → AF459,  EK001 → EK1
-    """
-    m = re.fullmatch(r"([A-Z]{2,3})(\d+)", fn.upper().strip())
-    if not m:
-        return fn
-    prefix, digits = m.group(1), m.group(2)
-    normalized_digits = digits.lstrip("0") or "0"
-    return prefix + normalized_digits
-
-
-def _normalize_any_flightno(fn: str) -> str:
-    """
-    Normalize any flight number format:
-    - "G217" -> "G217" (already normalized)
-    - "G 217" -> "G217"
-    - "K1475" -> "K1475"
-    - "SV0020" -> "SV20"
-    - "EK001" -> "EK1"
-    """
-    if not fn:
-        return None
-    
-    # Remove all spaces
-    fn = re.sub(r'\s+', '', fn)
-    
-    # Try to match pattern: letters followed by digits
-    m = re.fullmatch(r"([A-Z]{1,3})(\d+)", fn)
-    if m:
-        prefix, digits = m.group(1), m.group(2)
-        # Remove leading zeros from digits
-        normalized_digits = digits.lstrip("0") or "0"
-        return prefix + normalized_digits
-    
-    return None
 
 
 def parse_dt(val):
@@ -261,8 +173,20 @@ def extract_and_validate(row_list):
         if is_valid(v):
             all_airports.append(str(v).strip())
 
-    airports = all_airports[:cnt_no + 1] if cnt_no > 0 else []
+    
+    required_airports = cnt_no + 1
 
+    if len(all_airports) < required_airports:
+        return (
+            None,
+            None,
+            cnt_no,
+            True,
+            f"AIRPORT_UNDERFLOW: {len(all_airports)} airports "
+            f"for {cnt_no} flights; expected {required_airports}"
+        )
+
+    airports = all_airports[:required_airports]
     # NEW: Reject if no flight numbers at all (but dates/airports may exist)
     if cnt_no == 0:
         return None, None, 0, True, "NO_VALID_FLIGHT_NUMBERS"
@@ -323,10 +247,6 @@ def process_batch(rows_df, all_cols):
     records = rows_df.values.tolist()
 
     for row_list in records:
-        # Rule 7: normalize FlightNumber values
-        row_dict = dict(zip(all_cols, row_list))
-        row_dict = normalize_flight_numbers(row_dict)
-        row_list = [row_dict[c] for c in all_cols]
 
         flights, airports, cnt_no, is_reject, reject_reason = extract_and_validate(row_list)
 

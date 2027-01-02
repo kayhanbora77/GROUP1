@@ -39,7 +39,7 @@ Note: Duplicate detection uses the combination of:
 
 GDSPNR + PAXNAME + FLIGHTNO1..4 + FLIGHTDATE1..4 + AIRPORT1..5
 
-Rows with a missing PAXNAME are excluded from duplicate detection and are
+Rows with a missing PAXNAME and GDSPNR are excluded from duplicate detection and are
 always kept. Duplicate detection is performed across all processed batches,
 with the first occurrence retained and subsequent occurrences rejected as
 DUPLICATE_SEGMENT.
@@ -112,9 +112,8 @@ class Reason(StrEnum):
 # ============================================================================
 # HELPERS
 # ============================================================================
-_RE_SCI_NOTATION = re.compile(r"^(\d+)(?:\.0+)?E\+?(\d+)$", re.IGNORECASE)
-_RE_FLTNO = re.compile(r"^[A-Z0-9]{2,3}\d+$")
-_RE_AIRLINECODE_23 = re.compile(r"^[A-Za-z0-9]{2,3}$")
+_RE_FLTNO = re.compile(r"^(?:[A-Z][A-Z0-9]|[0-9][A-Z])\d+$")
+_RE_AIRLINECODE = re.compile(r"^(?:[A-Z][A-Z0-9]|[0-9][A-Z])$")
 _RE_AIRPORT_3 = re.compile(r"^[A-Za-z]{3}$")
 # TDNR values that are really dates (stray rows), e.g. 17-03-2026 or 1-Aug-25.
 # Keep in sync with f03.
@@ -174,32 +173,6 @@ def _is_blank(val) -> bool:
     if isinstance(val, float):
         return math.isnan(val)
     return False
-
-
-def _fix_scientific_notation(fn: str) -> str:
-    """Collapse Excel-mangled scientific notation, e.g. '6.00E+78' -> '6E78'."""
-    m = _RE_SCI_NOTATION.fullmatch(fn.strip())
-    if not m:
-        return fn
-    return f"{m.group(1)}E{m.group(2)}"
-
-
-def _fix_row_flightnos(row: dict) -> dict:
-    row = dict(row)
-    for i in range(1, MAX_FLIGHTS + 1):
-        key = _k(FLIGHT_PREFIX, i)
-        fn = row.get(key)
-        if not _isna(fn):
-            row[key] = _fix_scientific_notation(str(fn).strip())
-    return row
-
-
-def _normalize_flightno(fn: str) -> str:
-    m = re.fullmatch(r"([A-Z0-9]{2,3}?)(\d+)", fn.upper().strip())
-    if not m:
-        return fn
-    prefix, digits = m.group(1), m.group(2)
-    return prefix + (digits.lstrip("0") or "0")
 
 
 def _parse_date(dt_str):
@@ -406,7 +379,7 @@ def check_airline_code(row):
         if _isna(ac):
             continue
         ac_str = str(ac).strip()
-        if not _RE_AIRLINECODE_23.fullmatch(ac_str):
+        if not _RE_AIRLINECODE.fullmatch(ac_str.upper()):
             reasons.append(f"{Reason.AC_BAD_FORMAT} col={col!r} val={ac_str!r}")
     if reasons:
         return True, "; ".join(reasons)
@@ -437,21 +410,6 @@ _CHECKS = [
     check_airline_code,
     check_airport,
 ]
-
-
-# ============================================================================
-# NORMALIZATION
-# ============================================================================
-def normalize_flight_numbers(row: dict) -> dict:
-    row = dict(row)
-    for i in range(1, MAX_FLIGHTS + 1):
-        key = _k(FLIGHT_PREFIX, i)
-        fn = row.get(key)
-        if not _isna(fn):
-            fn_upper = str(fn).strip().upper()
-            if _RE_FLTNO.fullmatch(fn_upper):
-                row[key] = _normalize_flightno(fn_upper)
-    return row
 
 
 # ============================================================================
@@ -579,9 +537,8 @@ def _dup_key(row) -> bytes | None:
     parts = [gds_pnr, name]
 
     for c in _FN_KEY_COLS:
-        v = row.get(c)
-        parts.append("" if _is_blank(v) else _normalize_flightno(str(v).strip().upper()))
-
+        v = row.get(c)       
+        parts.append("" if _is_blank(v) else str(v).strip().upper())
     for c in _DT_KEY_COLS:
         v = row.get(c)
         if _is_blank(v):
@@ -622,8 +579,6 @@ def process_batch(batch_df: pl.DataFrame, seen_keys: set):
     reject_indices: set[int] = set()
 
     for idx, row in enumerate(records):
-        row = _fix_row_flightnos(row)
-        records[idx] = row
         for check_fn in _CHECKS:
             rejected, reason = check_fn(row)
             if rejected:
@@ -652,10 +607,8 @@ def process_batch(batch_df: pl.DataFrame, seen_keys: set):
 
     clean_indices = [i for i in range(len(records)) if i not in reject_indices]
     if clean_indices:
-        clean_records_normalized = [
-            normalize_flight_numbers(records[i]) for i in clean_indices
-        ]
-        clean_df = pl.DataFrame(clean_records_normalized, schema=str_schema)
+        clean_df = pl.DataFrame(
+        [records[i] for i in clean_indices],schema=str_schema)
     else:
         clean_df = pl.DataFrame(schema=str_schema)
 
