@@ -3,7 +3,7 @@ Flight Row Rejection  -  optimized for 5M+ rows
 =================================================
 Reads SOURCE_TABLE in batches, applies rejection rules, and routes rows:
   * Rejected rows  -> REJECTION_TABLE  (with a RejectionReason column)
-  * Clean rows     -> TARGET_TABLE     (with normalized FlightNo values)
+  * Clean rows     -> TARGET_TABLE     (FlightNo values preserved from F01/F11)
 
 ConnectionID / LEGNO / LastLegAirport are NOT built here. Run f03 (connections)
 on TARGET_TABLE afterwards, so rejected or duplicate legs can never split a
@@ -14,7 +14,7 @@ Rejection Rules (checked in this order; first failing rule wins)
 1.  Missing required FlightNo + FlightDate
     -> MISSING_REQUIRED_SLOT
 2.  Missing airports (AIRPORT1 / AIRPORT2 null), optionally same airport
-    -> AP_NULL, AP_SAME (off by default, REJECT_SAME_AIRPORT)
+    -> AP_NULL, AP_SAME (enabled by default, REJECT_SAME_AIRPORT)
 3.  FlightNo validation
     -> FN_NULL, FD_NULL, FD_EMPTY, FN_EMPTY, FN_PURELY_NUMERIC,
        FN_TOO_LONG, FN_ALL_ZEROS, FN_ALL_ALPHA_AFTER_STRIP, FN_BAD_FORMAT
@@ -26,8 +26,12 @@ Rejection Rules (checked in this order; first failing rule wins)
     -> FD_BAD_FORMAT, FD_OUT_OF_RANGE
 7.  FlightDate chronological order (only meaningful when MAX_FLIGHTS > 1)
     -> FD_DECREASING
-8.  Airline code validation (2-3 alphanumeric characters)
-    -> AC_BAD_FORMAT
+8. Airline code validation (exactly 2 characters) -> AC_NULL, AC_BAD_FORMAT
+    AC_NULL:
+        FlightNumber exists but corresponding AirlineCode is NULL.
+    AC_BAD_FORMAT:
+        AirlineCode is not a valid 2-character format,
+        or does not match the FlightNumber prefix.
 9.  Airport validation (exactly 3 letters)
     -> AP_BAD_FORMAT
     (also: AP_COUNT = fewer than FlightNo count + 1 airports,
@@ -102,6 +106,7 @@ class Reason(StrEnum):
     BATCH_DUPLICATE = "BATCH DUPLICATE"
     MISSING_REQUIRED_SLOT = "MISSING REQUIRED SLOT (FlightNo/FlightDate)"
     AC_BAD_FORMAT = "AirlineCode BAD_FORMAT"
+    AC_NULL = "AirlineCode NULL"
     AP_BAD_FORMAT = "Airport BAD_FORMAT"
     AP_NULL = "Airport NULL"
     AP_SAME = "Airport ORIGIN_EQUALS_DESTINATION"
@@ -372,17 +377,49 @@ def check_flightdate_chronology(row):
 def check_airline_code(row):
     if AIRLINE_PREFIX is None:
         return False, None
+
     reasons = []
+
     for i in range(1, MAX_FLIGHTS + 1):
-        col = _k(AIRLINE_PREFIX, i)
-        ac = row.get(col)
-        if _isna(ac):
+        fn_col = _k(FLIGHT_PREFIX, i)
+        ac_col = _k(AIRLINE_PREFIX, i)
+
+        fn = row.get(fn_col)
+        ac = row.get(ac_col)
+
+        # No flight number: no airline code required
+        if _isna(fn):
             continue
-        ac_str = str(ac).strip()
-        if not _RE_AIRLINECODE.fullmatch(ac_str.upper()):
-            reasons.append(f"{Reason.AC_BAD_FORMAT} col={col!r} val={ac_str!r}")
+
+        # Flight exists but airline code is missing
+        if _isna(ac):
+            reasons.append(
+                f"Slot{i}: {Reason.AC_NULL} "
+                f"({ac_col} is NULL, {fn_col}={fn!r})"
+            )
+            continue
+
+        ac_str = str(ac).strip().upper()
+        fn_str = str(fn).strip().upper()
+
+        # Validate airline code format
+        if not _RE_AIRLINECODE.fullmatch(ac_str):
+            reasons.append(
+                f"Slot{i}: {Reason.AC_BAD_FORMAT} "
+                f"({ac_col}={ac_str!r})"
+            )
+            continue
+
+        # Validate airline code against flight-number prefix
+        if not fn_str.startswith(ac_str):
+            reasons.append(
+                f"Slot{i}: {Reason.AC_BAD_FORMAT} "
+                f"({ac_col}={ac_str!r}, {fn_col}={fn_str!r})"
+            )
+
     if reasons:
         return True, "; ".join(reasons)
+
     return False, None
 
 
@@ -710,6 +747,22 @@ def process_table(
     """).fetchall()
     for reason, cnt in summary:
         print(f"  {cnt:>10,}  {reason}")
+
+
+    if processed != total:
+        raise RuntimeError(
+            f"Source count mismatch: {processed} != {total}"
+        )
+
+    if clean_tot + rejected_tot != processed:
+        raise RuntimeError(
+            "Clean + rejected rows do not equal processed rows"
+        )
+
+    if target_count != clean_tot:
+        raise RuntimeError(
+            f"Target count mismatch: {target_count} != {clean_tot}"
+        )
 
     con.close()
     elapsed = time.time() - t0
